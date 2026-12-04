@@ -5,6 +5,7 @@ import {
 import type { z } from 'zod';
 import { Hono, type Context } from 'hono';
 import { getSession } from '../auth';
+import { authenticateMachine } from '../db/machines';
 import { getSpaceByShareToken, getSpaceByWriteToken, getUserSpace, type SpaceRow } from '../db/spaces';
 import type { Env } from '../env';
 import { isInertType } from '../spaces/content-type';
@@ -20,8 +21,8 @@ const RAW_CSP = "sandbox; default-src 'none'";
 
 /**
  * The Spaces HTTP routes, beside oRPC because they stream raw bytes:
- * - Write Token routes under `/api/spaces/:id` (`SPACE_WRITER_ROUTES`). They read only the
- *   `Authorization: Bearer asw_…` header, never a cookie or a Machine token.
+ * - Writer routes under `/api/spaces/:id` (`SPACE_WRITER_ROUTES`). They read only the `Authorization`
+ *   header: the Space's Write Token (`asw_…`) or a Machine token (`as_…`) of the Space's owner, never a cookie.
  * - Public Share Link routes under `/s/:token` (`SPACE_PUBLIC_ROUTES`). They need no credentials and set none.
  * Failures answer `{ error: { code, message } }` with the status in `SPACE_ERROR_STATUS`.
  */
@@ -50,15 +51,23 @@ function pathIn(c: SpaceContext, prefix: RegExp): string {
 }
 
 /**
- * The Space whose Write Token the request carries, if it is the one in the URL (else `UNAUTHORIZED`). With `write`, it must
- * not be expired: every mutation fails with `SPACE_EXPIRED` until the owner revives it.
+ * The Space in the URL, if the request carries its Write Token or a Machine token of its owner (else
+ * `UNAUTHORIZED`). With `write`, it must not be expired: every mutation fails with `SPACE_EXPIRED` until
+ * the owner revives it.
  */
 async function writer(c: SpaceContext, { write }: { write: boolean }) {
-  const token = c.req.header('Authorization')?.match(/^Bearer (asw_\S+)$/i)?.[1];
-  const row = token ? await getSpaceByWriteToken(c.env, token) : undefined;
-  // Another Space's token answers like a wrong one, so neither reveals whether the id exists.
-  if (!row || row.id !== c.req.param('id')) {
-    throw new SpaceError('UNAUTHORIZED', 'A valid Write Token for this Space is required (Authorization: Bearer asw_…).');
+  const token = c.req.header('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+  const id = c.req.param('id')!;
+  let row: SpaceRow | undefined;
+  if (token?.startsWith('asw_')) {
+    row = await getSpaceByWriteToken(c.env, token);
+  } else if (token?.startsWith('as_')) {
+    const machine = await authenticateMachine(c.env, token);
+    row = machine ? await getUserSpace(c.env, machine.userId, id) : undefined;
+  }
+  // Another Space's token, or another account's Machine, answers like a wrong one, so neither reveals whether the id exists.
+  if (!row || row.id !== id) {
+    throw new SpaceError('UNAUTHORIZED', 'This Space\'s Write Token or a Machine token of its owner is required (Authorization: Bearer …).');
   }
   if (write && spaceStatus(row) === 'expired') {
     throw new SpaceError('SPACE_EXPIRED', 'This Space has expired. Its owner can revive it at /spaces.');
@@ -132,7 +141,7 @@ async function zipResponse(c: SpaceContext, row: SpaceRow, { cors }: { cors: boo
   return c.body(await spacesService(c.env).zip(row), 200, headers);
 }
 
-// Write Token routes.
+// Writer routes: Write Token or the owner's Machine token.
 
 spacesApi.get('/api/spaces/:id', async (c) => c.json(await spacesService(c.env).publicSpace(await writer(c, { write: false }))));
 

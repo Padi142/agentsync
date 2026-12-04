@@ -363,11 +363,12 @@ export function fakeServer() {
     }
   }
 
-  /** The Write Token routes, as `SPACE_WRITER_ROUTES` describes them. */
+  /** The writer routes, as `SPACE_WRITER_ROUTES` describes them. One account: any Machine token owns every Space. */
   async function writerRoute(request: Request, segments: string[]): Promise<Response> {
     const [id, files, ...rest] = segments;
     const space = id ? state.spaces.get(id) : undefined;
-    if (!space || request.headers.get('Authorization') !== `Bearer ${space.writeToken}`) return fail('UNAUTHORIZED');
+    const token = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1];
+    if (!space || !token || (token !== space.writeToken && !state.tokens.has(token))) return fail('UNAUTHORIZED');
     if (request.method === 'GET' && !files) return Response.json(publicSpace(space));
     if (spaceStatus(space) === 'expired') return fail('SPACE_EXPIRED', 'This Space has expired.');
     space.updatedAt = new Date();
@@ -508,7 +509,7 @@ export function fakeServer() {
       state.spaceRequests.push(`${request.method} ${pathname}`);
       return publicRoute(request, [sub, ...segments]);
     }
-    const token = request.headers.get('Authorization')?.replace(/^Bearer /, '');
+    const token = request.headers.get('Authorization')?.match(/^Bearer (\S+)$/)?.[1];
     const { matched, response } = await handler.handle(request, { prefix: '/rpc', context: { token } });
     return matched ? response : new Response('Not found', { status: 404 });
   };

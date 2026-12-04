@@ -91,5 +91,5 @@ An unguessable read-only URL that grants anyone access to a Space without an Age
 _Avoid_: Public URL, access link, view link
 
 **Write Token**:
-The one-time secret returned when a Space is created, required to upload, edit, or remove its files. Stored only as a hash on the server and never saved in global CLI config, so write access stays scoped to the creating session.
+The one-time secret returned when a Space is created, which can upload, edit, or remove its files from anywhere. Stored only as a hash on the server and never saved in global CLI config. Machines registered to the Space's owner can write without it.
 _Avoid_: Edit key, space key, upload token

@@ -8,7 +8,7 @@ import { CliError, EXIT } from '../exit.js';
 import type { Io } from '../io.js';
 
 /**
- * The Spaces HTTP routes the CLI calls: the Write Token routes (`SPACE_WRITER_ROUTES`) and a Share Link's
+ * The Spaces HTTP routes the CLI calls: the writer routes (`SPACE_WRITER_ROUTES`) and a Share Link's
  * public ones (`SPACE_PUBLIC_ROUTES`). Every answer is parsed with the contract's schemas, and every
  * `spaceErrorSchema` error becomes a `CliError` that says what happened and what to do.
  */
@@ -22,14 +22,14 @@ function explain(code: SpaceErrorCode, message: string, side: Side): { text: str
     case 'UNAUTHORIZED':
       return {
         text: side.kind === 'writer'
-          ? `Space ${side.spaceId} doesn't exist, or that isn't its Write Token. Pass the token from \`agentsync space create\` with --token or AGENTSYNC_SPACE_TOKEN.`
+          ? `Space ${side.spaceId} doesn't exist, belongs to another account, or that isn't its Write Token.`
           : 'This Share Link needs no sign-in, but the server refused it.',
         exit: EXIT.auth,
       };
     case 'NOT_FOUND':
       return {
         text: side.kind === 'writer'
-          ? `Not found: Space ${side.spaceId} or that file doesn't exist, or the Write Token is wrong.`
+          ? `Not found: Space ${side.spaceId} or that file doesn't exist, or the token is wrong.`
           : 'This Share Link doesn\'t open a Space: it was deleted, made private, or replaced with a new link.',
         exit: EXIT.error,
       };
@@ -72,7 +72,7 @@ function parsed<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   throw new CliError(`The server sent an answer this CLI can't use (${issue?.path.join('.') || 'body'}: ${issue?.message}). Nothing was changed for it.`, EXIT.error);
 }
 
-/** The Write Token routes of one Space. */
+/** The writer routes of one Space, with a Write Token or Machine token. */
 export function writerClient(io: Io, server: string, spaceId: string, token: string) {
   const side: Side = { kind: 'writer', server, spaceId };
   const send = (path: string, init: RequestInit = {}) =>

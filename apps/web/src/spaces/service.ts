@@ -34,7 +34,7 @@ const toFile = (row: SpaceFileRow): SpaceFile => ({
   path: row.path, size: row.size, contentType: row.contentType, sha256: row.sha256, updatedAt: row.updatedAt,
 });
 
-/** Changes the owner (all of them) or the Write Token (no `private`) can make to a Space's settings. */
+/** Changes the owner (all of them) or a writer (no `private`) can make to a Space's settings. */
 export interface SpaceChanges {
   title?: string | undefined;
   summary?: string | null | undefined;
@@ -43,7 +43,7 @@ export interface SpaceChanges {
 }
 
 /**
- * Everything Spaces do, for the oRPC procedures (`spaces.*`), the Write Token routes and the public
+ * Everything Spaces do, for the oRPC procedures (`spaces.*`), the writer routes and the public
  * `/s/*` routes. Callers check who may act on a Space; this keeps D1, R2 and the `SpaceHub` in step.
  */
 export function spacesService(env: Env) {

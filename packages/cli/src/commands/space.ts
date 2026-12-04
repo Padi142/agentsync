@@ -83,15 +83,19 @@ function serverOf(ctx: Context): string {
 }
 
 /**
- * A client for one Space's Write Token routes. The token comes from `--token` or `AGENTSYNC_SPACE_TOKEN`
- * and is never written anywhere.
+ * A client for one Space's writer routes. The token is `--token` or `AGENTSYNC_SPACE_TOKEN` (a Write Token,
+ * never written anywhere), else this Machine's token, which writes any Space its account owns. The Machine
+ * token only goes to the server it was registered with, never to another `--server`.
  */
 function writerFor(ctx: Context, flags: SpaceFlags, spaceId: string): WriterClient {
-  const token = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN;
-  if (!token) {
-    throw new CliError('Changing a Space needs its Write Token: pass --token <token> or set AGENTSYNC_SPACE_TOKEN.', EXIT.auth);
-  }
-  return writerClient(ctx.io, serverOf(ctx), spaceId, token);
+  const missing = () =>
+    new CliError('Changing a Space needs a registered Machine (agentsync init) or its Write Token (--token or AGENTSYNC_SPACE_TOKEN).', EXIT.auth);
+  const writeToken = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN;
+  if (!writeToken && !ctx.config.token) throw missing();
+  const server = serverOf(ctx);
+  const token = writeToken ?? (server === ctx.config.server ? ctx.config.token : undefined);
+  if (!token) throw missing();
+  return writerClient(ctx.io, server, spaceId, token);
 }
 
 /** A client for a Share Link's public routes. It needs no config, account or token. */
@@ -188,8 +192,8 @@ async function create(ctx: Context, flags: SpaceFlags): Promise<Outcome> {
     ctx.say(`Space id     ${space.id}`);
     ctx.say(`Write Token  ${writeToken}`);
     ctx.warn(
-      'The Write Token is shown only now and isn\'t saved anywhere. Pass it to change this Space later, with --token or AGENTSYNC_SPACE_TOKEN:\n' +
-        `  AGENTSYNC_SPACE_TOKEN=${writeToken} agentsync space push ${space.id} <dir>`,
+      'The Write Token is shown only now and isn\'t saved anywhere. Any agent on your registered Machines can change this Space without it;\n' +
+        `elsewhere, pass it with --token or AGENTSYNC_SPACE_TOKEN: AGENTSYNC_SPACE_TOKEN=${writeToken} agentsync space push ${space.id} <dir>`,
     );
   };
 
@@ -460,11 +464,11 @@ async function pull(ctx: Context, flags: SpaceFlags): Promise<Outcome> {
 /** Each action's usage line, for errors and help. */
 export const USAGE = {
   create: 'agentsync space create [path] [--title <title>] [--summary <text>] [--expires <n>d|never]',
-  put: 'agentsync space put <id> <local-file> [remote-path] --token <write-token>',
-  push: 'agentsync space push <id> <local-dir> --token <write-token>',
-  rm: 'agentsync space rm <id> <remote-path> --token <write-token>',
-  update: 'agentsync space update <id> [--title <title>] [--summary <text>] [--expires <n>d|never] --token <write-token>',
-  delete: 'agentsync space delete <id> --token <write-token>',
+  put: 'agentsync space put <id> <local-file> [remote-path] [--token <write-token>]',
+  push: 'agentsync space push <id> <local-dir> [--token <write-token>]',
+  rm: 'agentsync space rm <id> <remote-path> [--token <write-token>]',
+  update: 'agentsync space update <id> [--title <title>] [--summary <text>] [--expires <n>d|never] [--token <write-token>]',
+  delete: 'agentsync space delete <id> [--token <write-token>]',
   inspect: 'agentsync space inspect <share-link>',
   get: 'agentsync space get <share-link> <remote-path> [--out <path>]',
   pull: 'agentsync space pull <share-link> <local-dir> [--watch]',

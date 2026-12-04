@@ -20,7 +20,7 @@ api.use('*', async (c, next) => {
   c.header('Cache-Control', 'private, no-store');
   c.header('Referrer-Policy', 'no-referrer');
   // Browsers send Origin on every POST. A request with neither Origin nor cookies (the CLI)
-  // carries no ambient credentials, so it cannot be a cross-site forgery. The Space Write Token
+  // carries no ambient credentials, so it cannot be a cross-site forgery. The Space writer
   // routes ignore cookies anyway; a browser's cookies there mean it isn't the CLI, so they're refused too.
   const origin = c.req.header('Origin');
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
@@ -28,7 +28,7 @@ api.use('*', async (c, next) => {
     return c.json({ error: 'Invalid request origin.' }, 403);
   }
   if (unsafe && c.req.path.startsWith('/api/spaces/') && c.req.header('Cookie') !== undefined) {
-    return c.json({ error: { code: 'UNAUTHORIZED', message: 'Use a Write Token, not cookies.' } }, 401);
+    return c.json({ error: { code: 'UNAUTHORIZED', message: 'Use a Write Token or Machine token, not cookies.' } }, 401);
   }
   await next();
 });

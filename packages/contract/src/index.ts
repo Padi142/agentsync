@@ -495,9 +495,9 @@ export function spaceExpiresAt(expiry: SpaceExpiry, now: Date = new Date()): Dat
 /**
  * - `active`: the Share Link works until `expiresAt` (`null`: permanent).
  * - `expired`: `expiresAt` passed. Only the owner sees it, in the dashboard, until `deleteAt`;
- *   Write Token mutations fail with `SPACE_EXPIRED` until it is revived.
+ *   writer-route mutations fail with `SPACE_EXPIRED` until it is revived.
  * - `private`: the owner turned the Share Link off. It never expires or deletes by itself;
- *   the Write Token still works.
+ *   the writer routes still work.
  */
 export const spaceStatusSchema = z.enum(['active', 'expired', 'private']);
 
@@ -626,7 +626,8 @@ export const spaceUploadCompleteSchema = z.object({
 });
 
 /**
- * The Write Token routes. Each takes `Authorization: Bearer <write-token>`, never a Machine token or cookie.
+ * The writer routes. Each takes `Authorization: Bearer <token>`: the Space's Write Token, or a Machine token of
+ * the Space's owner, so any agent on the owner's Machines can change it. Never a cookie.
  * Binary uploads go here rather than through oRPC so they stream as raw bodies.
  *
  * A file of at most `SPACE_LIMITS.partBytes` is one `PUT` to `file`. A larger one (up to `fileBytes`) is a
@@ -975,8 +976,8 @@ const skills = {
 const spaceIdInput = z.object({ spaceId: id });
 
 /**
- * A Machine creates a Space; everything else a signed-in browser does from `/spaces`. Writing files
- * needs the Write Token on `SPACE_WRITER_ROUTES`, so a Machine token can't list or touch existing Spaces.
+ * A Machine creates a Space; owner management (listing, private, rotating) is the signed-in browser's at
+ * `/spaces`. Writing files is on `SPACE_WRITER_ROUTES`, with the Write Token or the owner's Machine token.
  */
 const spaces = {
   /** Create an empty Space owned by the Machine's user. Returns the Write Token once. */
