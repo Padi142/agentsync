@@ -88,11 +88,13 @@ function serverOf(ctx: Context): string {
  * token only goes to the server it was registered with, never to another `--server`.
  */
 function writerFor(ctx: Context, flags: SpaceFlags, spaceId: string): WriterClient {
+  const missing = () =>
+    new CliError('Changing a Space needs a registered Machine (agentsync init) or its Write Token (--token or AGENTSYNC_SPACE_TOKEN).', EXIT.auth);
+  const writeToken = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN;
+  if (!writeToken && !ctx.config.token) throw missing();
   const server = serverOf(ctx);
-  const token = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN ?? (server === ctx.config.server ? ctx.config.token : undefined);
-  if (!token) {
-    throw new CliError('Changing a Space needs a registered Machine (agentsync init) or its Write Token (--token or AGENTSYNC_SPACE_TOKEN).', EXIT.auth);
-  }
+  const token = writeToken ?? (server === ctx.config.server ? ctx.config.token : undefined);
+  if (!token) throw missing();
   return writerClient(ctx.io, server, spaceId, token);
 }
 
