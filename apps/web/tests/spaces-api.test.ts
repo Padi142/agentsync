@@ -94,22 +94,26 @@ const setExpiresAt = (spaceId: string, at: number | null) =>
   env.DB.prepare('UPDATE space SET expires_at = ? WHERE id = ?').bind(at, spaceId).run();
 
 describe('who may act on a Space', () => {
-  it('lets a Machine create a Space but not list, read, change or write existing ones', async () => {
-    const { space, machineToken } = await createSpace();
-    const cli = rpcClient(env, { token: machineToken });
+  it("lets any of the owner's Machines write its Spaces, but not list or manage them, nor another account's", async () => {
+    const { space } = await createSpace();
+    // A different Machine of the same account, without the Write Token.
+    const { token: sibling, client: cli } = await machine('alice');
     await expect(cli.spaces.list()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    await expect(cli.spaces.get({ spaceId: space.id })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     await expect(cli.spaces.update({ spaceId: space.id, private: true })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    await expect(cli.spaces.delete({ spaceId: space.id })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    expect((await put(space.id, 'a.txt', sibling, 'hi')).status).toBe(200);
+    expect((await call('GET', SPACE_WRITER_ROUTES.space(space.id), { token: sibling })).status).toBe(200);
+
+    const { token: stranger } = await machine('bob');
     for (const response of [
-      await call('GET', SPACE_WRITER_ROUTES.space(space.id), { token: machineToken }),
-      await put(space.id, 'a.txt', machineToken, 'hi'),
-      await call('DELETE', SPACE_WRITER_ROUTES.space(space.id), { token: machineToken }),
+      await call('GET', SPACE_WRITER_ROUTES.space(space.id), { token: stranger }),
+      await put(space.id, 'a.txt', stranger, 'theirs'),
+      await call('DELETE', SPACE_WRITER_ROUTES.space(space.id), { token: stranger }),
+      await call('GET', SPACE_WRITER_ROUTES.space('no-such-space'), { token: sibling }),
     ]) {
       expect(response.status).toBe(401);
       expect(await errorCode(response)).toBe('UNAUTHORIZED');
     }
-    expect((await browser().spaces.get({ spaceId: space.id })).id).toBe(space.id);
+    expect(await (await call('GET', SPACE_PUBLIC_ROUTES.raw(parseShareUrl(space.shareUrl)!.shareToken, 'a.txt'))).text()).toBe('hi');
   });
 
   it("keeps a Write Token to its own Space", async () => {

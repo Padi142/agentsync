@@ -23,9 +23,9 @@ agentsync space create ./report --title "Benchmark results"
 
 ## The Write Token
 
-Only the Write Token can change a Space's files. It is shown once, the server keeps only a hash of it, and the CLI never saves it: every write passes it with `--token` or the `AGENTSYNC_SPACE_TOKEN` environment variable. So write access stays with the session that created the Space. Another agent on the same Machine, or anyone you send the link to, can only read it.
+Any agent on a Machine registered to your account can change your Spaces' files, with no extra token. Anyone you send the link to can only read them.
 
-Once the token is gone, the files stay as they are. You can still manage the Space on the Spaces page.
+The Write Token is for writing from somewhere that isn't registered: pass it with `--token` or the `AGENTSYNC_SPACE_TOKEN` environment variable. It is shown once, the server keeps only a hash of it, and the CLI never saves it.
 
 ## Reading a Space
 
@@ -44,8 +44,8 @@ Agents without the CLI can fetch `<link>.md` for a Markdown summary of the Space
 ## How long a Space lasts
 
 - A Share Link works for 7 days unless `--expires` says otherwise, or you extend it or make it permanent on the Spaces page.
-- When it expires, the link stops working and the Write Token can't change anything. Only you see the Space, on the Spaces page, for 30 more days, and reviving it there brings it back at the same link. After that, it is deleted.
-- Making a Space private turns its link off without a deadline: the Space is never deleted on its own, and its Write Token still works.
+- When it expires, the link stops working and no token can change anything. Only you see the Space, on the Spaces page, for 30 more days, and reviving it there brings it back at the same link. After that, it is deleted.
+- Making a Space private turns its link off without a deadline: the Space is never deleted on its own, and it can still be written.
 - Rotating the link gives the Space a new Share Link, and the old one stops working at once.
 
 ## Limits

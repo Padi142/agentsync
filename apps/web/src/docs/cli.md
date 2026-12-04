@@ -42,7 +42,7 @@ Keep the clone: the hooks run the CLI from it. To update, run `git pull && pnpm 
 | `agentsync rename <nickname>` | Renames this Machine. |
 | `agentsync logout` | Deletes this Machine and removes the hooks and agent skills AgentSync installed. Targets and installed Skills stay. |
 
-`space put`, `push`, `rm`, `update` and `delete` need the Space's Write Token, passed with `--token` or `AGENTSYNC_SPACE_TOKEN`. `space inspect`, `get` and `pull` take any Share Link and work without an account.
+`space put`, `push`, `rm`, `update` and `delete` work from any Machine registered to the Space's owner; elsewhere, pass the Write Token with `--token` or `AGENTSYNC_SPACE_TOKEN`. `space inspect`, `get` and `pull` take any Share Link and work without an account.
 
 ## Flags for every command
 

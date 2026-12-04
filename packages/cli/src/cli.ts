@@ -191,14 +191,15 @@ Examples:
        ${SPACE_USAGE.pull}
 
 A Space is a live collection of files on the AgentSync server, shared with a Share Link that
-anyone can open without an account. create needs this Machine registered; it prints the Space's
-Write Token once, which put, push, rm, update and delete need: pass it with --token or set
-AGENTSYNC_SPACE_TOKEN. It is never saved. inspect, get and pull need only the Share Link.
+anyone can open without an account. create, put, push, rm, update and delete use this Machine's
+registration, so any agent on a Machine of the owner's account can change the Space. create also
+prints a Write Token, for writing from somewhere that isn't registered: pass it with --token or
+AGENTSYNC_SPACE_TOKEN. inspect, get and pull need only the Share Link.
 Run agentsync help space <action> for one action.
 
 Examples:
   agentsync space create ./report --summary "Benchmark results"
-  AGENTSYNC_SPACE_TOKEN=asw_… agentsync space push <id> ./report
+  agentsync space push <id> ./report
   agentsync space pull https://agentsync.example.com/s/<token> ./report --watch`,
   'space create': `Usage: ${SPACE_USAGE.create}
 

@@ -36,7 +36,7 @@ Run `agentsync --help` for the commands, and `agentsync help <command>` for one 
 | `status` | Shows each Target's state and open Conflicts, without writing. |
 | `history` | Shows each change AgentSync made to this Machine's Targets: when, what ran it, which revision, and (`--verbose`) the diff. Local only. |
 | `skills sync \| status` | `sync` installs, updates and removes this Machine's Skills to match their Pins: the only command that does. A Skill blocked by a folder AgentSync didn't install is left alone (exit 3); one edited by hand too, until `--overwrite` replaces it (or removes it, if the Machine shouldn't have it). `status` shows each Skill's state without changing anything. `agentsync sync` also says what `skills sync` would do. |
-| `space create \| put \| push \| rm \| update \| delete` | Writes a Space (see [Spaces](#spaces)). `create [path] [--title] [--summary] [--expires 7d\|never]` uses the Machine token and prints the Share Link and the one-time Write Token; the rest take `<id>` and the Write Token (`--token` or `AGENTSYNC_SPACE_TOKEN`). `put <id> <file> [remote-path]`, `push <id> <dir>` (mirror: uploads new and changed files, removes remote ones gone locally), `rm <id> <remote-path>`, `update <id> [--title] [--summary] [--expires]`, `delete <id>`. |
+| `space create \| put \| push \| rm \| update \| delete` | Writes a Space (see [Spaces](#spaces)). `create [path] [--title] [--summary] [--expires 7d\|never]` prints the Share Link and the one-time Write Token; the rest take `<id>` and use the Machine token, or the Write Token if given (`--token` or `AGENTSYNC_SPACE_TOKEN`). `put <id> <file> [remote-path]`, `push <id> <dir>` (mirror: uploads new and changed files, removes remote ones gone locally), `rm <id> <remote-path>`, `update <id> [--title] [--summary] [--expires]`, `delete <id>`. |
 | `space inspect \| get \| pull` | Reads any Share Link, without an account: `inspect <url>`, `get <url> <remote-path> [--out <path>]`, `pull <url> <dir> [--watch]` (`--watch` follows the Space's WebSocket and keeps `<dir>` updated). |
 | `rename <nickname>` | Changes the Machine's nickname (also `init --nickname` on a registered Machine). Writes no Target; name-dependent Template output changes on the next `sync`. |
 | `logout` | Revokes the Machine and removes its token, plus the hooks and agent skill files AgentSync installed that nobody changed. Targets and installed Skills stay; AgentSync just stops managing them. |
@@ -257,11 +257,11 @@ it when the current instructions matter. The `agentsync-instructions` skill says
 ## Spaces
 
 A Space is a set of files shared through a Share Link (see `GLOSSARY.md`, `docs/adr/0003-…` and
-`docs/adr/0004-…`). `space create` is the only `space` command that uses the Machine token. It
-returns the Space's Write Token once, and every write after it sends that token instead
-(`Authorization: Bearer asw_…` on the contract's `SPACE_WRITER_ROUTES`). The CLI never writes it
-to the config or any other file, so write access stays with the session that holds it; the reader
-commands need no config at all. Every path goes through the contract's `normalizeSpacePath`,
+`docs/adr/0004-…`, `docs/adr/0006-…`). The write commands send the Machine token on the contract's
+`SPACE_WRITER_ROUTES`, which accept it for any Space of the Machine's account. `space create` also
+returns the Space's Write Token once; with `--token` or `AGENTSYNC_SPACE_TOKEN` the CLI sends that
+instead (`Authorization: Bearer asw_…`), for writing from an unregistered machine. The CLI never
+writes the Write Token to the config or any other file; the reader commands need no config at all. Every path goes through the contract's `normalizeSpacePath`,
 on upload and when `get` or `pull` writes a file locally.
 
 ## Agent skills

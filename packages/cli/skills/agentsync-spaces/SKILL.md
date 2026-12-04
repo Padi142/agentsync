@@ -5,9 +5,9 @@ description: Shares files through a live AgentSync Space with `agentsync space`,
 
 # AgentSync Spaces
 
-A **Space** is a set of files on the AgentSync server behind a **Share Link** (`https://<server>/s/<token>`). Anyone with the link sees the files live in a browser, without an account. Each file keeps only its latest version. Creating a Space returns its **Write Token** (`asw_…`), the only key that changes it.
+A **Space** is a set of files on the AgentSync server behind a **Share Link** (`https://<server>/s/<token>`). Anyone with the link sees the files live in a browser, without an account. Each file keeps only its latest version. Any agent on a Machine registered to the owner's account can change it; creating a Space also returns a **Write Token** (`asw_…`) for changing it from elsewhere.
 
-Run every command with `--json --yes`. Stdout is one JSON document (`ok`, the data, or `error.message`). Exit 2 is a usage error (`agentsync space --help`). Exit 5 means the credential is missing or wrong: for `create`, this Machine is not registered (`agentsync init`); for the other writes, the Write Token. Other failures exit 1 with `error.code`, such as `SPACE_EXPIRED` or `SPACE_FULL`.
+Run every command with `--json --yes`. Stdout is one JSON document (`ok`, the data, or `error.message`). Exit 2 is a usage error (`agentsync space --help`). Exit 5 means the credential is missing or wrong: this Machine is not registered (`agentsync init`), the Space belongs to another account, or the Write Token is wrong. Other failures exit 1 with `error.code`, such as `SPACE_EXPIRED` or `SPACE_FULL`.
 
 ## When to create one
 
@@ -18,8 +18,8 @@ HTML runs in a sandboxed frame, and relative links resolve inside the Space, so 
 ## Create and write
 
 1. `agentsync space create [path] --title "…" [--summary "…"] [--expires 7d|never] --json --yes`. `path`, a file or a directory, is uploaded in the same step. The answer has `space.id`, `space.shareUrl` and `writeToken`.
-2. Hold the Write Token in this session's memory only. It is shown once and the server keeps only its hash. Pass it on every write as `AGENTSYNC_SPACE_TOKEN=asw_… agentsync space …` (preferred) or `--token asw_…`; it never goes into a file, a commit, the Space itself, or a message to anyone. What you share is `shareUrl`.
-3. Change the Space, each command with the Write Token:
+2. On a registered Machine, the writes below need nothing more than the Space id: any agent of the owner can use them. The Write Token is only for a machine that isn't registered (`AGENTSYNC_SPACE_TOKEN=asw_… agentsync space …` or `--token asw_…`); it never goes into a file, a commit, the Space itself, or a message to anyone. What you share is `shareUrl`.
+3. Change the Space:
    - `agentsync space put <id> <local-file> [remote-path]`: add or replace one file.
    - `agentsync space push <id> <local-dir>`: mirror a directory. Uploads new and changed files and removes remote files that are gone locally.
    - `agentsync space rm <id> <remote-path>`: remove one file.
@@ -27,7 +27,7 @@ HTML runs in a sandboxed frame, and relative links resolve inside the Space, so 
    - `agentsync space delete <id>`: delete the Space and its link for everyone.
 4. Give the user `shareUrl`. Done when the last command exits 0.
 
-Remote paths are relative and `/`-separated; `..` and absolute paths are rejected. Without the Write Token (a new session, or it was lost) a Space can't be changed from the CLI: create a new one, or the owner manages it at `<server>/spaces`.
+Remote paths are relative and `/`-separated; `..` and absolute paths are rejected. To change a Space from another session, you need its id (in the Share Link's `<url>.json` as `id`, or from the user).
 
 ## Read a Space
 
@@ -43,4 +43,4 @@ Works with any Share Link, without an account or a registered Machine.
 - 500 MB per file (an APK or a build is fine; the CLI uploads it in parts), 1 GB and 500 files per Space, 2 GB per account.
 - A Share Link works 7 days by default; `--expires <n>d` sets up to 365 days, `never` makes it permanent.
 - Once it expires, the link stops working and writes fail with `SPACE_EXPIRED`. Only the owner can revive it, signed in at `<server>/spaces`, which brings back the same link. 30 days after expiring, the Space is deleted.
-- In `/spaces` the owner can also extend, make a Space permanent, mark it private (link off, Write Token still works, never deleted automatically), rotate its link, and delete it or single files.
+- In `/spaces` the owner can also extend, make a Space permanent, mark it private (link off, still writable, never deleted automatically), rotate its link, and delete it or single files.
