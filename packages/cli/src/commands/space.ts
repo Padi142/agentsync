@@ -84,14 +84,16 @@ function serverOf(ctx: Context): string {
 
 /**
  * A client for one Space's writer routes. The token is `--token` or `AGENTSYNC_SPACE_TOKEN` (a Write Token,
- * never written anywhere), else this Machine's token, which writes any Space its account owns.
+ * never written anywhere), else this Machine's token, which writes any Space its account owns. The Machine
+ * token only goes to the server it was registered with, never to another `--server`.
  */
 function writerFor(ctx: Context, flags: SpaceFlags, spaceId: string): WriterClient {
-  const token = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN ?? ctx.config.token;
+  const server = serverOf(ctx);
+  const token = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN ?? (server === ctx.config.server ? ctx.config.token : undefined);
   if (!token) {
     throw new CliError('Changing a Space needs a registered Machine (agentsync init) or its Write Token (--token or AGENTSYNC_SPACE_TOKEN).', EXIT.auth);
   }
-  return writerClient(ctx.io, serverOf(ctx), spaceId, token);
+  return writerClient(ctx.io, server, spaceId, token);
 }
 
 /** A client for a Share Link's public routes. It needs no config, account or token. */

@@ -155,10 +155,13 @@ describe('the Write Token', () => {
     for (const file of files) expect(readFileSync(file, 'utf8')).not.toContain(token);
   });
 
-  it('is required, and a wrong one is an auth failure', async () => {
-    const { t, id } = await withSpace({ 'a.txt': 'a' });
+  it("isn't needed on the registered Machine, nor sent to another server, and a wrong one is an auth failure", async () => {
+    const { t, id } = await withSpace({ 'a.txt': 'a', 'b.txt': 'b' });
 
-    expect((await t.cli('space', 'rm', id, 'a.txt')).code).toBe(5);
+    expect((await t.cli('space', 'rm', id, 'a.txt')).code).toBe(0);
+    t.server.state.spaceRequests.length = 0;
+    expect((await t.cli('space', 'rm', id, 'b.txt', '--server', 'https://elsewhere.test')).code).toBe(5);
+    expect(t.server.state.spaceRequests).toEqual([]);
     const wrong = await t.cli('space', 'rm', id, 'a.txt', '--token', 'asw_wrong', '--json');
     expect(wrong.code).toBe(5);
     expect(wrong.json()).toMatchObject({ ok: false, error: { code: 'UNAUTHORIZED' } });

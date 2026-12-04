@@ -18,7 +18,7 @@ HTML runs in a sandboxed frame, and relative links resolve inside the Space, so 
 ## Create and write
 
 1. `agentsync space create [path] --title "…" [--summary "…"] [--expires 7d|never] --json --yes`. `path`, a file or a directory, is uploaded in the same step. The answer has `space.id`, `space.shareUrl` and `writeToken`.
-2. On a registered Machine, the writes below need nothing more than the Space id: any agent of the owner can use them. The Write Token is only for a machine that isn't registered (`AGENTSYNC_SPACE_TOKEN=asw_… agentsync space …` or `--token asw_…`); it never goes into a file, a commit, the Space itself, or a message to anyone. What you share is `shareUrl`.
+2. On a registered Machine, the writes below need nothing more than the Space id: any agent of the owner can use them. The Write Token works from any machine, for one not registered to the owner's account (`AGENTSYNC_SPACE_TOKEN=asw_… agentsync space …` or `--token asw_…`); it never goes into a file, a commit, the Space itself, or a message to anyone. What you share is `shareUrl`.
 3. Change the Space:
    - `agentsync space put <id> <local-file> [remote-path]`: add or replace one file.
    - `agentsync space push <id> <local-dir>`: mirror a directory. Uploads new and changed files and removes remote files that are gone locally.
