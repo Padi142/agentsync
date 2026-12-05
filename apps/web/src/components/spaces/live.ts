@@ -1,7 +1,7 @@
 import {
   publicSpaceSchema, SPACE_PUBLIC_ROUTES, spaceErrorSchema, spaceEventSchema, type PublicSpace, type SpaceEvent,
 } from '@agentsync/contract';
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useReducer } from 'react';
 
 /**
  * What a Share Link shows: the Space, or why it can't. `missing` covers unknown, deleted,
@@ -52,17 +52,15 @@ export const socketUrl = (shareToken: string, location: Pick<Location, 'protocol
   `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${SPACE_PUBLIC_ROUTES.ws(shareToken)}`;
 
 /**
- * A Share Link's Space, kept current over its WebSocket while `live`. Each (re)connect fetches the
- * Space again, so nothing missed while disconnected stays stale; so does a refused connection, which
- * may mean the link stopped working. Pausing closes the socket.
- * Once the link stops working it stays closed.
+ * A Share Link's Space, kept current over its WebSocket. Each (re)connect fetches the Space again,
+ * so nothing missed while disconnected stays stale; so does a refused connection, which may mean the
+ * link stopped working. Once the link stops working it stays closed.
  */
-export function useLiveSpace(shareToken: string, initial: Loaded, live: boolean) {
+export function useLiveSpace(shareToken: string, initial: Loaded) {
   const [state, dispatch] = useReducer(liveReducer, initial);
-  const [connected, setConnected] = useState(false);
   const open = state.kind === 'space';
   useEffect(() => {
-    if (!live || !open) return;
+    if (!open) return;
     let socket: WebSocket | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
@@ -77,7 +75,6 @@ export function useLiveSpace(shareToken: string, initial: Loaded, live: boolean)
       ws.onopen = () => {
         opened = true;
         attempt = 0;
-        setConnected(true);
         void refresh();
       };
       ws.onmessage = (message) => {
@@ -91,7 +88,6 @@ export function useLiveSpace(shareToken: string, initial: Loaded, live: boolean)
         if (parsed.success) dispatch({ type: 'event', event: parsed.data });
       };
       ws.onclose = () => {
-        setConnected(false);
         if (stopped) return;
         // A refused upgrade may mean the link stopped working: ask, rather than retry forever.
         if (!opened) void refresh();
@@ -103,8 +99,7 @@ export function useLiveSpace(shareToken: string, initial: Loaded, live: boolean)
       stopped = true;
       clearTimeout(timer);
       socket?.close();
-      setConnected(false);
     };
-  }, [shareToken, live, open]);
-  return { state, connected };
+  }, [shareToken, open]);
+  return state;
 }

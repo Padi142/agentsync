@@ -22,13 +22,9 @@ export function SpaceViewer({ shareToken, initial, requested, onSelect }: {
   requested: string | undefined;
   onSelect: (path: string) => void;
 }) {
-  const [live, setLive] = useState(true);
-  const { state, connected } = useLiveSpace(shareToken, initial, live);
+  const state = useLiveSpace(shareToken, initial);
   if (state.kind === 'unavailable') return <Unavailable reason={state.reason} />;
-  return (
-    <Viewer shareToken={shareToken} space={state.space} requested={requested} onSelect={onSelect}
-      live={live} connected={connected} onLive={setLive} />
-  );
+  return <Viewer shareToken={shareToken} space={state.space} requested={requested} onSelect={onSelect} />;
 }
 
 export function Unavailable({ reason }: { reason: 'missing' | 'expired' }) {
@@ -43,14 +39,11 @@ export function Unavailable({ reason }: { reason: 'missing' | 'expired' }) {
   );
 }
 
-function Viewer({ shareToken, space, requested, onSelect, live, connected, onLive }: {
+function Viewer({ shareToken, space, requested, onSelect }: {
   shareToken: string;
   space: PublicSpace;
   requested: string | undefined;
   onSelect: (path: string) => void;
-  live: boolean;
-  connected: boolean;
-  onLive: (live: boolean) => void;
 }) {
   const origin = window.location.origin;
   const { file, missing } = pickFile(space.files, requested);
@@ -94,11 +87,6 @@ function Viewer({ shareToken, space, requested, onSelect, live, connected, onLiv
           ) : null}
           <span className="sv-bar-end">
             {updated ? <span key={updated} className="sv-updated" role="status">Updated</span> : null}
-            <button type="button" className="sv-live" aria-pressed={live} onClick={() => onLive(!live)}
-              title={live ? 'Pause live updates' : 'Resume live updates'}>
-              <span className="sv-live-dot" data-state={!live ? 'off' : connected ? 'on' : 'connecting'} aria-hidden="true" />
-              {live ? 'Live' : 'Paused'}
-            </button>
             <CopyButton text={link} label="Copy link" />
             {file ? (
               <a className="icon-button" href={rawUrl(origin, shareToken, file.path)} target="_blank" rel="noreferrer"

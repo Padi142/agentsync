@@ -29,7 +29,7 @@ The Write Token is for writing from somewhere that isn't registered: pass it wit
 
 ## Reading a Space
 
-Open the Share Link. A single file fills the page; several get a file tree, opening `index.html`, a single top-level `.html` or `.md` file, or `README.md` first. Pause stops live updates.
+Open the Share Link. A single file fills the page; several get a file tree, opening `index.html`, a single top-level `.html` or `.md` file, or `README.md` first. It updates live as files change.
 
 The CLI reads any Share Link, with no account or registered Machine needed:
 

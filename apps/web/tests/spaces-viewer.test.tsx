@@ -143,15 +143,13 @@ describe('useLiveSpace', () => {
 
   it('applies events, and after a drop reconnects with backoff and fetches what it missed', async () => {
     answer(space([file('a.md')]));
-    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([file('a.md')]) }, true));
+    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([file('a.md')]) }));
     expect(FakeSocket.all[0]!.url).toBe(`ws://${window.location.host}/s/${TOKEN}/ws`);
     await act(async () => FakeSocket.all[0]!.open());
-    expect(result.current.connected).toBe(true);
     act(() => FakeSocket.all[0]!.send({ type: 'file', file: { ...file('b.md'), updatedAt: '2026-11-02T00:00:00Z' } }));
-    expect(result.current.state.kind === 'space' && result.current.state.space.files.map((f) => f.path)).toEqual(['a.md', 'b.md']);
+    expect(result.current.kind === 'space' && result.current.space.files.map((f) => f.path)).toEqual(['a.md', 'b.md']);
 
     act(() => FakeSocket.all[0]!.drop());
-    expect(result.current.connected).toBe(false);
     act(() => vi.advanceTimersByTime(999));
     expect(FakeSocket.all).toHaveLength(1);
     act(() => vi.advanceTimersByTime(1));
@@ -159,34 +157,27 @@ describe('useLiveSpace', () => {
 
     answer(space([file('c.md')]));
     await act(async () => FakeSocket.all[1]!.open());
-    expect(result.current.state.kind === 'space' && result.current.state.space.files.map((f) => f.path)).toEqual(['c.md']);
+    expect(result.current.kind === 'space' && result.current.space.files.map((f) => f.path)).toEqual(['c.md']);
   });
 
   it('stops for good once the link closes', async () => {
-    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }, true));
+    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }));
     answer(space([]));
     await act(async () => FakeSocket.all[0]!.open());
     act(() => FakeSocket.all[0]!.send({ type: 'closed', reason: 'rotated' }));
     act(() => FakeSocket.all[0]!.drop());
     act(() => vi.advanceTimersByTime(60_000));
-    expect(result.current.state).toEqual({ kind: 'unavailable', reason: 'missing' });
+    expect(result.current).toEqual({ kind: 'unavailable', reason: 'missing' });
     expect(FakeSocket.all).toHaveLength(1);
   });
 
   it('asks whether the link still works when the server refuses the socket', async () => {
     answer({ error: { code: 'SPACE_EXPIRED', message: 'Expired.' } }, 410);
-    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }, true));
+    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }));
     await act(async () => FakeSocket.all[0]!.drop());
-    expect(result.current.state).toEqual({ kind: 'unavailable', reason: 'expired' });
+    expect(result.current).toEqual({ kind: 'unavailable', reason: 'expired' });
     act(() => vi.advanceTimersByTime(60_000));
     expect(FakeSocket.all).toHaveLength(1);
   });
 
-  it('closes the socket while paused', () => {
-    const { rerender } = renderHook(({ live }) => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }, live), { initialProps: { live: true } });
-    rerender({ live: false });
-    expect(FakeSocket.all[0]!.closed).toBe(true);
-    act(() => vi.advanceTimersByTime(60_000));
-    expect(FakeSocket.all).toHaveLength(1);
-  });
 });

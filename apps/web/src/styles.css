@@ -4010,49 +4010,6 @@ button.sk-row {
   -webkit-backdrop-filter: blur(8px);
 }
 
-.sv-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 30px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--graphite);
-  font-size: 13px;
-  font-weight: 550;
-  cursor: pointer;
-  transition: background-color 120ms, color 120ms;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .sv-live:hover {
-    background: var(--hover);
-    color: var(--ink);
-  }
-}
-
-.sv-live:active {
-  background: var(--hover);
-}
-
-.sv-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--rule-strong);
-  transition: background-color 200ms;
-}
-
-.sv-live-dot[data-state='on'] {
-  background: var(--green);
-}
-
-.sv-live-dot[data-state='connecting'] {
-  background: var(--amber);
-}
-
 /* Says a file just changed, then gets out of the way. */
 .sv-updated {
   padding: 1px 8px;
