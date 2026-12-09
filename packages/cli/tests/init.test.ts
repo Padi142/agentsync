@@ -404,6 +404,18 @@ describe('init', () => {
     expect(result.stderr).toContain('~/.pi/agent/extensions/agentsync.ts');
   });
 
+  it('refuses a hook config not laid out as the agent reads it, and leaves it as it was', async () => {
+    const t = setup();
+    // Not something Claude Code reads: merging into it would have turned "hooks" into {"0": "o", "1": "n", …}.
+    t.write('.claude/settings.json', JSON.stringify({ model: 'opus', hooks: 'none' }));
+
+    const result = await t.cli('init', '--yes', '--json', '--server', t.server.url);
+
+    expect(result.code).toBe(1);
+    expect(result.json().error.message).toContain('~/.claude/settings.json can\'t take the AgentSync hook: "hooks" is not an object');
+    expect(JSON.parse(readFileSync(t.path('.claude/settings.json'), 'utf8'))).toEqual({ model: 'opus', hooks: 'none' });
+  });
+
   it('with --no-hooks and --no-skill installs neither', async () => {
     const t = setup();
     mkdirSync(t.path('.claude'));

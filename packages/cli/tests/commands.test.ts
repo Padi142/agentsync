@@ -143,6 +143,26 @@ describe('logout', () => {
     expect(JSON.parse(readFileSync(t.path('.claude/settings.json'), 'utf8'))).toEqual({});
   });
 
+  it('finishes the cleanup when a hook file has become unreadable, and leaves that file alone', async () => {
+    const t = setup();
+    mkdirSync(t.path('.claude'));
+    mkdirSync(t.path('.codex'));
+    await t.cli('init', '--yes', '--server', t.server.url);
+    // Hand edits since: one file is no longer JSON, the other no longer has a SessionStart list.
+    t.write('.claude/settings.json', '{ "hooks": ');
+    t.write('.codex/hooks.json', JSON.stringify({ hooks: { SessionStart: 'agentsync sync --hook codex' } }));
+
+    const result = await t.cli('logout');
+
+    expect(result.code).toBe(0);
+    expect(t.server.state.machines.size).toBe(0);
+    expect(existsSync(t.path('.config/agentsync/config.json'))).toBe(false);
+    expect(readFileSync(t.path('.claude/settings.json'), 'utf8')).toBe('{ "hooks": ');
+    expect(JSON.parse(readFileSync(t.path('.codex/hooks.json'), 'utf8'))).toEqual({ hooks: { SessionStart: 'agentsync sync --hook codex' } });
+    expect(result.stderr).toContain('Kept ~/.claude/settings.json');
+    expect(result.stderr).toContain('Kept ~/.codex/hooks.json');
+  });
+
   it('still cleans up when the server already revoked the Machine', async () => {
     const t = setup();
     t.registered();

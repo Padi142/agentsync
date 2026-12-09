@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { opencodePlugin, piExtension, withAntigravityHook, withHook, withoutAntigravityHook, withoutHook } from '../src/hooks.js';
+import {
+  MalformedHookConfig, opencodePlugin, piExtension, withAntigravityHook, withHook, withoutAntigravityHook, withoutHook,
+} from '../src/hooks.js';
 
 const ours = { type: 'command', command: 'agentsync sync --hook claude', timeout: 10 } as const;
 const ourGroup = { hooks: [ours] };
@@ -86,6 +88,31 @@ describe('withoutHook', () => {
 
     expect(withoutHook(settings, ours)).toEqual(settings);
     expect(withoutHook({}, ours)).toEqual({});
+  });
+});
+
+describe('a hook config laid out in a way its agent can\'t read', () => {
+  it('is refused, never crashed on or rewritten', () => {
+    for (const settings of [null, [1, 2], 'text', { hooks: 'x' }, { hooks: [] }, { hooks: { SessionStart: {} } }, { hooks: { SessionStart: 'x' } }]) {
+      expect(() => withHook(settings as never, ours), JSON.stringify(settings)).toThrow(MalformedHookConfig);
+      expect(() => withoutHook(settings as never, ours), JSON.stringify(settings)).toThrow(MalformedHookConfig);
+    }
+    for (const config of [null, [1], { agentsync: 'x' }, { agentsync: [] }, { agentsync: { SessionStart: 'x' } }]) {
+      expect(() => withAntigravityHook(config as never, ours), JSON.stringify(config)).toThrow(MalformedHookConfig);
+      expect(() => withoutAntigravityHook(config as never, ours), JSON.stringify(config)).toThrow(MalformedHookConfig);
+    }
+  });
+
+  it('keeps entries it can\'t read as they are, beside its own hook', () => {
+    const odd = [null, 'echo hi', { matcher: 'startup' }, { hooks: 'x' }, { hooks: [null, 7, ours] }];
+    const settings = { hooks: { SessionStart: odd } };
+
+    const added = withHook(settings, ours);
+
+    expect(added).toEqual({ hooks: { SessionStart: [null, 'echo hi', { matcher: 'startup' }, { hooks: 'x' }, { hooks: [null, 7] }, ourGroup] } });
+    expect(withoutHook(added, ours)).toEqual({ hooks: { SessionStart: [null, 'echo hi', { matcher: 'startup' }, { hooks: 'x' }, { hooks: [null, 7] }] } });
+    expect(withAntigravityHook({ agentsync: { SessionStart: [null, 'x'] } }, ours)).toEqual({ agentsync: { SessionStart: [null, 'x', ours] } });
+    expect(withoutAntigravityHook({ agentsync: { SessionStart: [null, ours] } }, ours)).toEqual({ agentsync: { SessionStart: [null] } });
   });
 });
 
