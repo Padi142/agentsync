@@ -168,6 +168,21 @@ describe('the Write Token', () => {
   });
 });
 
+describe('an empty Write Token', () => {
+  it('counts as none, so the registered Machine writes with its own token', async () => {
+    // A CI job whose secret is unset still exports the variable, empty.
+    const t = setup({ env: { AGENTSYNC_SPACE_TOKEN: '' } });
+    t.registered();
+    t.write('src/a.txt', 'a');
+    t.write('src/b.txt', 'b');
+    const { space } = (await t.cli('space', 'create', t.path('src'), '--title', 'Report', '--json')).json() as { space: { id: string } };
+
+    expect((await t.cli('space', 'rm', space.id, 'a.txt', '--json')).code).toBe(0);
+    expect((await t.cli('space', 'rm', space.id, 'b.txt', '--token', '  ', '--json')).code).toBe(0);
+    expect([...t.server.state.spaces.get(space.id)!.files.keys()]).toEqual([]);
+  });
+});
+
 describe('space errors', () => {
   it('explains that an expired Space can be revived by its owner', async () => {
     const { t, id, url, token, stored } = await withSpace({ 'a.txt': 'a' });

@@ -84,13 +84,14 @@ function serverOf(ctx: Context): string {
 
 /**
  * A client for one Space's writer routes. The token is `--token` or `AGENTSYNC_SPACE_TOKEN` (a Write Token,
- * never written anywhere), else this Machine's token, which writes any Space its account owns. The Machine
- * token only goes to the server it was registered with, never to another `--server`.
+ * never written anywhere), else this Machine's token, which writes any Space its account owns. An empty one
+ * (an unset CI secret, say) counts as none. The Machine token only goes to the server it was registered
+ * with, never to another `--server`.
  */
 function writerFor(ctx: Context, flags: SpaceFlags, spaceId: string): WriterClient {
   const missing = () =>
     new CliError('Changing a Space needs a registered Machine (agentsync init) or its Write Token (--token or AGENTSYNC_SPACE_TOKEN).', EXIT.auth);
-  const writeToken = flags.token ?? ctx.io.env.AGENTSYNC_SPACE_TOKEN;
+  const writeToken = [flags.token, ctx.io.env.AGENTSYNC_SPACE_TOKEN].map((value) => value?.trim()).find(Boolean);
   if (!writeToken && !ctx.config.token) throw missing();
   const server = serverOf(ctx);
   const token = writeToken ?? (server === ctx.config.server ? ctx.config.token : undefined);
