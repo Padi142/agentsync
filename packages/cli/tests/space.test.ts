@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SPACE_LIMITS } from '@agentsync/contract';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -72,6 +72,21 @@ describe('space create, push and pull', () => {
     const again = await t.cli('space', 'pull', shareUrl, t.path('copy'), '--json');
     const { downloaded, unchanged } = again.json() as { downloaded: string[]; unchanged: string[] };
     expect({ downloaded, unchanged: unchanged.sort() }).toEqual({ downloaded: [], unchanged: ['..notes.md', 'css/print.css', 'css/style.css', 'index.html'] });
+  });
+
+  it('pulls a changed file over the local copy, keeping the mode the person gave it', async () => {
+    const { t, id, url, token } = await withSpace({ 'run.sh': 'echo 1\n', 'notes.md': 'n' });
+    const out = t.path('out');
+    expect((await t.cli('space', 'pull', url, out)).code).toBe(0);
+    chmodSync(join(out, 'run.sh'), 0o750);
+    t.write('src/run.sh', 'echo 2\n');
+    expect((await t.cli('space', 'put', id, t.path('src/run.sh'), '--token', token)).code).toBe(0);
+
+    const pulled = await t.cli('space', 'pull', url, out, '--json');
+
+    expect(pulled.json()).toMatchObject({ downloaded: ['run.sh'] });
+    expect(readFileSync(join(out, 'run.sh'), 'utf8')).toBe('echo 2\n');
+    expect(statSync(join(out, 'run.sh')).mode & 0o777).toBe(0o750);
   });
 
   it('mirrors a directory with push: uploads only what changed and deletes what is gone, once confirmed', async () => {

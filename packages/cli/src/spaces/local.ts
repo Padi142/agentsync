@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, open, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { normalizeSpacePath, SPACE_LIMITS } from '@agentsync/contract';
 import { CliError, EXIT } from '../exit.js';
@@ -185,7 +185,8 @@ export async function localHash(root: string, remote: string): Promise<string | 
 
 /**
  * Write `bytes` to `remote` under `root` through a temporary file and a rename, so a reader never sees
- * half a file and a symlink at the target is replaced, not followed.
+ * half a file and a symlink at the target is replaced, not followed. A regular file it replaces keeps its
+ * permission bits (a script made executable stays so); a new file gets the usual mode for the umask.
  */
 export async function writeLocal(root: string, remote: string, bytes: Uint8Array): Promise<void> {
   const target = localPath(root, remote);
@@ -194,6 +195,8 @@ export async function writeLocal(root: string, remote: string, bytes: Uint8Array
   const temporary = join(dir, `.agentsync-${randomBytes(6).toString('hex')}.tmp`);
   try {
     await writeFile(temporary, bytes, { flag: 'wx' });
+    const replaced = await lstat(target).catch(() => null);
+    if (replaced?.isFile()) await chmod(temporary, replaced.mode & 0o777);
     await rename(temporary, target);
   } catch (error) {
     await rm(temporary, { force: true });
