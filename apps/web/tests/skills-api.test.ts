@@ -2,6 +2,8 @@ import type { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
 import { approveRequestRow, getRequestRow, insertRequest } from '../src/db/skill-requests';
+import { setAssignment } from '../src/db/skills';
+import { findUser } from '../src/db/users';
 import { skillsService } from '../src/skills/service';
 import { fakeGitHub, skillMd } from './fake-github';
 import { createTestEnv, fakeWorkOSDevice, resetDb, rpcClient } from './helpers';
@@ -217,6 +219,21 @@ describe('Assignment and what Machines get', () => {
     expect((await laptop.client.machines.sync()).skills).toEqual([]);
     expect((await desktop.client.machines.sync()).skills).toEqual([desired]);
     expect((await bobs.client.machines.sync()).skills).toEqual([]);
+  });
+
+  it('never changes another account’s assignment, even when asked for it by id', async () => {
+    skillRepo();
+    const laptop = await registerMachine('alice', 'laptop');
+    await registerMachine('bob', 'bobs');
+    const skill = await browser().skills.add({ repo: 'emil/skills', name: 'animate' });
+    await browser().skills.assign({ skillId: skill.id, assignment: { to: 'chosen', machineIds: [laptop.machine.id] } });
+
+    // Below the service's ownership check, as any future caller of the DB function would be.
+    await setAssignment(env, (await findUser(env, identities.bob.id))!.id, skill.id, { to: 'all' });
+
+    const [own] = (await browser().skills.overview()).skills;
+    expect(own!.assignment).toEqual({ to: 'chosen', machineIds: [laptop.machine.id] });
+    expect((await laptop.client.machines.sync()).skills.map((desired) => desired.name)).toEqual(['animate']);
   });
 
   it('moves the Pin to a newer version a Machine has, so every Machine gets it', async () => {

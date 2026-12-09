@@ -173,11 +173,14 @@ export async function movePin(
   return recorded!.meta.changes === 1;
 }
 
-/** Replace a Skill's assignment. Chosen Machines must be the user's own; others are left out. */
+/**
+ * Replace a Skill's assignment. Chosen Machines must be the user's own; others are left out. Every
+ * statement checks the Skill is `userId`'s, so another account's Skill is never touched, whoever calls.
+ */
 export async function setAssignment(env: Pick<Env, 'DB'>, userId: string, skillId: string, assignment: SkillAssignment) {
   const statements = [
     env.DB.prepare('UPDATE skill SET assignment = ? WHERE id = ? AND user_id = ?').bind(assignment.to, skillId, userId),
-    env.DB.prepare('DELETE FROM skill_machine WHERE skill_id = ?').bind(skillId),
+    env.DB.prepare('DELETE FROM skill_machine WHERE skill_id = (SELECT id FROM skill WHERE id = ? AND user_id = ?)').bind(skillId, userId),
     ...(assignment.to === 'chosen' ? [...new Set(assignment.machineIds)] : []).map((machineId) =>
       env.DB.prepare(
         `INSERT INTO skill_machine (skill_id, machine_id)
