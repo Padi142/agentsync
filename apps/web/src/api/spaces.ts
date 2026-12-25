@@ -193,23 +193,47 @@ function decodeJsonFiles(files: readonly SpaceJsonFile[]) {
   }));
 }
 
+/** Each base64 character's 6-bit value by char code, for both alphabets (`+/` and URL-safe `-_`); -1 otherwise. */
+const BASE64_VALUES = (() => {
+  const values = new Int8Array(128).fill(-1);
+  [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].forEach((char, value) => { values[char.charCodeAt(0)] = value; });
+  values['-'.charCodeAt(0)] = 62;
+  values['_'.charCodeAt(0)] = 63;
+  return values;
+})();
+
 /**
- * Base64 `content` as bytes, copying it as few times as possible: the body sits in memory several times
- * over already. Each clean-up pass runs only when the input needs it.
+ * Base64 `content` as bytes, in one pass straight into one buffer, with no intermediate strings: the body
+ * already sits in memory several times over. Skips a `data:…,` prefix and whitespace; `=` padding is
+ * optional but ends the data.
  */
 function decodeBase64(path: string, content: string): Uint8Array<ArrayBuffer> {
-  let text = content.startsWith('data:') ? content.slice(content.indexOf(',') + 1) : content;
-  if (/\s/.test(text)) text = text.replace(/\s+/g, '');
-  if (/[-_]/.test(text)) text = text.replace(/[-_]/g, (char) => (char === '-' ? '+' : '/'));
-  let binary: string;
-  try {
-    binary = atob(text);
-  } catch {
-    throw new SpaceError('INVALID_REQUEST', `${path}: content is not valid base64.`);
+  const invalid = () => new SpaceError('INVALID_REQUEST', `${path}: content is not valid base64.`);
+  const start = content.startsWith('data:') ? content.indexOf(',') + 1 : 0;
+  const bytes = new Uint8Array(Math.floor(((content.length - start) * 3) / 4));
+  let size = 0;
+  let buffer = 0;
+  let bits = 0;
+  let padded = false;
+  for (let i = start; i < content.length; i++) {
+    const code = content.charCodeAt(i);
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (code === 0x3d) {
+      padded = true;
+      continue;
+    }
+    const value = code < 128 ? BASE64_VALUES[code]! : -1;
+    if (value < 0 || padded) throw invalid();
+    buffer = ((buffer << 6) | value) & 0xffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[size++] = (buffer >> bits) & 0xff;
+    }
   }
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
+  // A lone trailing character (6 bits) can't make a byte.
+  if (bits >= 6) throw invalid();
+  return size === bytes.length ? bytes : bytes.slice(0, size);
 }
 
 /** The request's `Content-Length`, or `null` without a valid one. */
