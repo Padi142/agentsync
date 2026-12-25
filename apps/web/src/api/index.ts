@@ -67,4 +67,7 @@ api.get('/docs/:file{[a-z-]+\\.md}', (c) => {
   return body === undefined ? c.notFound() : c.body(body, 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
 });
 api.route('/', spacesApi);
-api.all('*', (c) => c.notFound());
+api.all('*', (c) => (c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/')
+  // Agents that guess a Spaces route get the error shape they read, and where the real ones are.
+  ? c.json({ error: { code: 'NOT_FOUND', message: `No ${c.req.method} ${c.req.path} route. See ${getAppOrigin(c.env)}/docs/spaces-api.md.` } }, 404)
+  : c.notFound()));

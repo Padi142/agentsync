@@ -431,6 +431,12 @@ export const SPACE_LIMITS = {
    * has exactly this size (R2 wants equal parts of at least 5 MiB).
    */
   partBytes: 25 * 1024 * 1024,
+  /**
+   * The most a JSON body with files (`spaceCreateWithFilesSchema`, `spaceFilesUploadSchema`) carries. Lower
+   * than `partBytes` because the Worker holds the body, its text, the parsed strings and the decoded bytes
+   * at once, within 128 MB of memory.
+   */
+  jsonBytes: 10 * 1024 * 1024,
   spaceBytes: 1024 * 1024 * 1024,
   userBytes: 2 * 1024 * 1024 * 1024,
   /** Maximum files in one Space (keeps R2 deletion to one page and stays below ZIP's 65,535 limit). */
@@ -576,7 +582,7 @@ export const spaceJsonFileSchema = z.object({
   contentType: z.string().min(1).max(255).optional(),
 });
 
-/** Several files in one JSON body: up to 100, each path once. The whole body may be at most `SPACE_LIMITS.partBytes`. */
+/** Several files in one JSON body: up to 100, each path once. The whole body may be at most `SPACE_LIMITS.jsonBytes`. */
 export const spaceJsonFilesSchema = z.array(spaceJsonFileSchema).min(1).max(100)
   .refine((files) => new Set(files.map((file) => file.path)).size === files.length, { message: 'Each path may appear only once.' });
 

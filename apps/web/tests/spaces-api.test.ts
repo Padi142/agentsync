@@ -253,6 +253,19 @@ describe('files sent as JSON', () => {
     expect(await (await call('GET', SPACE_PUBLIC_ROUTES.raw(share, 'raw.txt'))).text()).toBe('raw');
   });
 
+  it('counts the room a replaced file frees for the next file in the same request', async () => {
+    const { key } = await browser('alice').agentKeys.create({ name: 'Dot' });
+    const { space } = (await (await json('POST', SPACE_ACCOUNT_ROUTES.spaces, key, {
+      title: 'Full', files: [{ path: 'big.txt', content: 'x'.repeat(1000) }],
+    })).json()) as CreatedSpace;
+    // Pretend the rest of the Space is full: only 10 bytes left besides big.txt.
+    await env.DB.prepare('UPDATE space SET total_bytes = ? WHERE id = ?').bind(SPACE_LIMITS.spaceBytes - 10, space.id).run();
+    const response = await json('POST', SPACE_WRITER_ROUTES.files(space.id), key, {
+      files: [{ path: 'big.txt', content: '' }, { path: 'next.txt', content: 'y'.repeat(500) }],
+    });
+    expect(response.status).toBe(200);
+  });
+
   it('checks every file before making the Space, and names the file that is wrong', async () => {
     const { key } = await browser('alice').agentKeys.create({ name: 'Dot' });
     const bad = await json('POST', SPACE_ACCOUNT_ROUTES.spaces, key, {

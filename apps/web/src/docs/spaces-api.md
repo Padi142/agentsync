@@ -16,14 +16,14 @@ curl -X POST <SERVER_URL>/api/spaces \
     "title": "Weekly report",
     "files": [
       { "path": "index.html", "content": "<h1>Weekly report</h1><img src=\"chart.png\">" },
-      { "path": "chart.png", "content": "iVBORw0KGgo…", "encoding": "base64" }
+      { "path": "chart.png", "content": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "encoding": "base64" }
     ]
   }'
 ```
 
 - `title` is required. `summary` (up to 2,000 characters) and `expires` are optional. `expires` is a number of days such as `"30d"` (up to `"365d"`) or `"never"`; the default is `"7d"`.
 - `files` is optional, with up to 100 files. Each one has a `path` and `content`. Text goes as is. Binary files such as images, PDFs and ZIPs go as base64 with `"encoding": "base64"`. The type comes from the file's extension.
-- The whole body can be at most 25 MB, including the base64.
+- The whole body can be at most 10 MB, including the base64. Send bigger files as raw bytes, below.
 
 The answer has status 201:
 
@@ -146,11 +146,16 @@ Every AgentSync error is JSON, `{ "error": { "code": "…", "message": "…" } }
 | `SPACE_EXPIRED` | 410 | The Space expired. The owner can revive it. |
 | `FILE_TOO_LARGE`, `SPACE_FULL`, `QUOTA_EXCEEDED` | 413 | Over a limit. |
 
-**An answer that isn't this JSON didn't come from AgentSync.** For example, `403` with `error code: 1010`, or an HTML page, means a proxy or firewall blocked the request before it arrived, often because of the client's `User-Agent`. It says nothing about the key. Set a `User-Agent` such as `my-agent/1.0` and try again. If that fails too, report the status and body rather than retrying.
+**An answer without this JSON is not about the key:**
+
+- `403` with `error code: 1010`, or an HTML page, most likely means a proxy or firewall blocked the request before it reached AgentSync, often because of the client's `User-Agent`. Set one such as `my-agent/1.0` and try once more.
+- A `500` or another `5xx` means something failed on the server, possibly after the Space was made or some files were written. Before creating again, check with `GET /api/spaces` and `GET /api/spaces/<id>`, then send only what is missing.
+
+If the same request fails twice, stop and report its status code and body rather than retrying.
 
 ## Limits
 
-500 MB per file, 1 GB and 500 files per Space, 2 GB and 200 Spaces per account. A JSON body, or a single raw upload, can be at most 25 MB.
+500 MB per file, 1 GB and 500 files per Space, 2 GB and 200 Spaces per account. A JSON body can be at most 10 MB and a single raw upload 25 MB.
 
 ## Keeping the key safe
 

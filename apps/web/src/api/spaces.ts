@@ -157,8 +157,7 @@ async function jsonBody<T extends z.ZodType>(c: SpaceContext, schema: T): Promis
   return parsedBody(schema, await c.req.json().catch(() => undefined));
 }
 
-/** The most a JSON body with files may carry, the same as one raw upload request. */
-const JSON_FILES_LIMIT = SPACE_LIMITS.partBytes;
+const JSON_FILES_LIMIT = SPACE_LIMITS.jsonBytes;
 
 /** A JSON body that may hold files, read up to `JSON_FILES_LIMIT` bytes and parsed with `schema`. */
 async function filesJsonBody<T extends z.ZodType>(c: SpaceContext, schema: T): Promise<z.output<T>> {
@@ -187,20 +186,30 @@ async function filesJsonBody<T extends z.ZodType>(c: SpaceContext, schema: T): P
  * breaks or a `data:…;base64,` prefix, as agents tend to send it.
  */
 function decodeJsonFiles(files: readonly SpaceJsonFile[]) {
-  return files.map(({ path, content, encoding, contentType }) => {
-    let bytes: Uint8Array<ArrayBuffer>;
-    if (encoding === 'utf8') bytes = new TextEncoder().encode(content);
-    else {
-      let binary: string;
-      try {
-        binary = atob(content.replace(/^data:[^,]*;base64,/, '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/'));
-      } catch {
-        throw new SpaceError('INVALID_REQUEST', `${path}: content is not valid base64.`);
-      }
-      bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    }
-    return { path, bytes, contentType: contentType ?? null };
-  });
+  return files.map(({ path, content, encoding, contentType }) => ({
+    path,
+    bytes: encoding === 'utf8' ? new TextEncoder().encode(content) : decodeBase64(path, content),
+    contentType: contentType ?? null,
+  }));
+}
+
+/**
+ * Base64 `content` as bytes, copying it as few times as possible: the body sits in memory several times
+ * over already. Each clean-up pass runs only when the input needs it.
+ */
+function decodeBase64(path: string, content: string): Uint8Array<ArrayBuffer> {
+  let text = content.startsWith('data:') ? content.slice(content.indexOf(',') + 1) : content;
+  if (/\s/.test(text)) text = text.replace(/\s+/g, '');
+  if (/[-_]/.test(text)) text = text.replace(/[-_]/g, (char) => (char === '-' ? '+' : '/'));
+  let binary: string;
+  try {
+    binary = atob(text);
+  } catch {
+    throw new SpaceError('INVALID_REQUEST', `${path}: content is not valid base64.`);
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 /** The request's `Content-Length`, or `null` without a valid one. */

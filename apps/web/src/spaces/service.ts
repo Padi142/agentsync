@@ -308,13 +308,16 @@ export function spacesService(env: Env) {
     },
 
     /**
-     * Write files already in memory (from a JSON body), one after another, each checked against the limits
-     * like `putFile`. A failure names its file; the files before it stay written.
+     * Write files already in memory (from a JSON body) to `space`, one after another, each checked against
+     * the limits like `putFile`. A failure names its file; the files before it stay written.
      */
-    async putFiles(row: SpaceRow, files: readonly { path: string; bytes: Uint8Array<ArrayBuffer>; contentType: string | null }[]) {
+    async putFiles(space: SpaceRow, files: readonly { path: string; bytes: Uint8Array<ArrayBuffer>; contentType: string | null }[]) {
       const written: SpaceFile[] = [];
+      let row = space;
       for (const { path, bytes, contentType } of files) {
         try {
+          // Read again after each write, so room a replaced file freed (or another upload took) counts.
+          if (written.length) row = (await getUserSpace(env, row.userId, row.id)) ?? row;
           const error = limitError(bytes.byteLength, { file: SPACE_LIMITS.partBytes, ...await roomFor(row, path) });
           if (error) throw error;
           written.push(await store(row, path, bytes, contentType, null));
