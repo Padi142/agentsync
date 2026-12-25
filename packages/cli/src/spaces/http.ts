@@ -22,14 +22,14 @@ function explain(code: SpaceErrorCode, message: string, side: Side): { text: str
     case 'UNAUTHORIZED':
       return {
         text: side.kind === 'writer'
-          ? `Space ${side.spaceId} doesn't exist, belongs to another account, or that isn't its Write Token.`
+          ? message
           : 'This Share Link needs no sign-in, but the server refused it.',
         exit: EXIT.auth,
       };
     case 'NOT_FOUND':
       return {
         text: side.kind === 'writer'
-          ? `Not found: Space ${side.spaceId} or that file doesn't exist, or the token is wrong.`
+          ? `Not found: Space ${side.spaceId} or that file doesn't exist in this account.`
           : 'This Share Link doesn\'t open a Space: it was deleted, made private, or replaced with a new link.',
         exit: EXIT.error,
       };

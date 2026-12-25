@@ -25,10 +25,13 @@ api.use('*', async (c, next) => {
   // routes ignore cookies anyway; a browser's cookies there mean it isn't the CLI, so they're refused too.
   const origin = c.req.header('Origin');
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
-  if (unsafe && (origin ? origin !== getAppOrigin(c.env) : c.req.header('Cookie') !== undefined)) {
-    return c.json({ error: 'Invalid request origin.' }, 403);
-  }
   const spacesPath = c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/');
+  if (unsafe && (origin ? origin !== getAppOrigin(c.env) : c.req.header('Cookie') !== undefined)) {
+    // Spaces clients read `{ error: { code, message } }`, so they get it here too.
+    return spacesPath
+      ? c.json({ error: { code: 'UNAUTHORIZED', message: 'Requests from web pages on other sites are refused. Send it from a server-side HTTP client, without an Origin header.' } }, 403)
+      : c.json({ error: 'Invalid request origin.' }, 403);
+  }
   if (unsafe && spacesPath && c.req.header('Cookie') !== undefined) {
     return c.json({ error: { code: 'UNAUTHORIZED', message: 'Use an Agent Key, Write Token or Machine token, not cookies.' } }, 401);
   }

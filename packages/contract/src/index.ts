@@ -564,6 +564,28 @@ export const spaceCreateSchema = z.object({
   expires: spaceExpirySchema.optional(),
 });
 
+/**
+ * One file sent inside a JSON body, for clients that can only POST JSON: its text (`utf8`, the default) or
+ * its bytes in base64 (`base64`, for images, PDFs and other binary files). The type comes from the path's
+ * extension, else `contentType`.
+ */
+export const spaceJsonFileSchema = z.object({
+  path: spacePathSchema,
+  content: z.string(),
+  encoding: z.enum(['utf8', 'base64']).default('utf8'),
+  contentType: z.string().min(1).max(255).optional(),
+});
+
+/** Several files in one JSON body: up to 100, each path once. The whole body may be at most `SPACE_LIMITS.partBytes`. */
+export const spaceJsonFilesSchema = z.array(spaceJsonFileSchema).min(1).max(100)
+  .refine((files) => new Set(files.map((file) => file.path)).size === files.length, { message: 'Each path may appear only once.' });
+
+/** The body of `POST SPACE_WRITER_ROUTES.files`. */
+export const spaceFilesUploadSchema = z.object({ files: spaceJsonFilesSchema });
+
+/** The body of `POST SPACE_ACCOUNT_ROUTES.spaces`: a new Space, optionally with its first files. */
+export const spaceCreateWithFilesSchema = spaceCreateSchema.extend({ files: spaceJsonFilesSchema.optional() });
+
 /** Every Space of an account, active, private and expired, newest first, with the account's storage use. */
 export const spaceListSchema = z.object({
   spaces: z.array(spaceSchema),
@@ -645,7 +667,10 @@ export const spaceUploadCompleteSchema = z.object({
  * Agent Key (`ask_…`) or a Machine token (`as_…`), never a Write Token or a cookie.
  */
 export const SPACE_ACCOUNT_ROUTES = {
-  /** `GET` → `spaceListSchema`. `POST` with `spaceCreateSchema` → `createdSpaceSchema` (status 201). */
+  /**
+   * `GET` → `spaceListSchema`. `POST` with `spaceCreateWithFilesSchema` → `createdSpaceSchema` (status 201),
+   * with its files already written. Files are checked before the Space is made.
+   */
   spaces: '/api/spaces',
 } as const;
 
@@ -661,9 +686,12 @@ export const SPACE_ACCOUNT_ROUTES = {
 export const SPACE_WRITER_ROUTES = {
   /** `GET` → `publicSpaceSchema` (works while expired, so a writer can see why it fails). `PATCH` with `spaceWriterUpdateSchema` → `publicSpaceSchema`. `DELETE` → 204. */
   space: (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}`,
+  /** `POST` with `spaceFilesUploadSchema` (JSON) → `{ files: spaceFileSchema[] }`: several files in one request. */
+  files: (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/files`,
   /**
-   * `PUT` raw bytes with `Content-Type` (and optionally `X-Content-SHA256`, verified) → `spaceFileSchema`.
-   * `DELETE` → 204. `path` must already be normalized; each segment is URI-encoded.
+   * `PUT` (or `POST`, for clients without `PUT`) raw bytes with `Content-Type` (and optionally
+   * `X-Content-SHA256`, verified) → `spaceFileSchema`. `DELETE` → 204. `path` must already be normalized;
+   * each segment is URI-encoded.
    */
   file: (spaceId: string, path: string) =>
     `/api/spaces/${encodeURIComponent(spaceId)}/files/${path.split('/').map(encodeURIComponent).join('/')}`,
@@ -1137,6 +1165,7 @@ export type SpaceDetail = z.infer<typeof spaceDetailSchema>;
 export type CreatedSpace = z.infer<typeof createdSpaceSchema>;
 export type SpaceCreate = z.infer<typeof spaceCreateSchema>;
 export type SpaceList = z.infer<typeof spaceListSchema>;
+export type SpaceJsonFile = z.infer<typeof spaceJsonFileSchema>;
 export type AgentKey = z.infer<typeof agentKeySchema>;
 export type CreatedAgentKey = z.infer<typeof createdAgentKeySchema>;
 export type SpaceEvent = z.infer<typeof spaceEventSchema>;

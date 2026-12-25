@@ -103,15 +103,16 @@ describe('who may act on a Space', () => {
     expect((await put(space.id, 'a.txt', sibling, 'hi')).status).toBe(200);
     expect((await call('GET', SPACE_WRITER_ROUTES.space(space.id), { token: sibling })).status).toBe(200);
 
+    // Another account's Space looks exactly like one that doesn't exist.
     const { token: stranger } = await machine('bob');
+    const missing = await (await call('GET', SPACE_WRITER_ROUTES.space('no-such-space'), { token: stranger })).json();
     for (const response of [
       await call('GET', SPACE_WRITER_ROUTES.space(space.id), { token: stranger }),
       await put(space.id, 'a.txt', stranger, 'theirs'),
       await call('DELETE', SPACE_WRITER_ROUTES.space(space.id), { token: stranger }),
-      await call('GET', SPACE_WRITER_ROUTES.space('no-such-space'), { token: sibling }),
     ]) {
-      expect(response.status).toBe(401);
-      expect(await errorCode(response)).toBe('UNAUTHORIZED');
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: { ...missing.error, message: missing.error.message.replace('no-such-space', space.id) } });
     }
     expect(await (await call('GET', SPACE_PUBLIC_ROUTES.raw(parseShareUrl(space.shareUrl)!.shareToken, 'a.txt'))).text()).toBe('hi');
   });
@@ -186,7 +187,7 @@ describe('Agent Keys', () => {
 
     // Not another account's Spaces, nor the Template or Machines over oRPC.
     const bobs = await createSpace('bob');
-    expect((await put(bobs.space.id, 'a.txt', key, 'theirs')).status).toBe(401);
+    expect((await put(bobs.space.id, 'a.txt', key, 'theirs')).status).toBe(404);
     await expect(rpcClient(env, { token: key }).template.get()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     // A Write Token reaches its own Space only, never the account routes.
     expect((await call('GET', SPACE_ACCOUNT_ROUTES.spaces, { token: fromMachine.writeToken })).status).toBe(401);
@@ -204,9 +205,64 @@ describe('Agent Keys', () => {
     await expect(browser('bob').agentKeys.revoke({ keyId: agentKey.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
+  it('say what is wrong with a key, without telling unknown keys from revoked ones', async () => {
+    const owner = browser('alice');
+    const { key, agentKey } = await owner.agentKeys.create({ name: 'Dot' });
+    const { writeToken } = await createSpace();
+    await owner.agentKeys.revoke({ keyId: agentKey.id });
+    const message = async (headers: Record<string, string>) =>
+      ((await (await call('GET', SPACE_ACCOUNT_ROUTES.spaces, { headers })).json()) as { error: { message: string } }).error.message;
+    expect(await message({})).toMatch(/^No key was sent/);
+    expect(await message({ Authorization: 'Bearer sk-not-ours' })).toMatch(/^That is not an AgentSync key/);
+    expect(await message({ Authorization: `Bearer ${key}` })).toBe(await message({ Authorization: 'Bearer ask_neverexisted' }));
+    expect(await message({ Authorization: `Bearer ${writeToken}` })).toMatch(/^A Write Token reaches only its own Space/);
+  });
+
   it('are managed only from a browser session', async () => {
     const { token } = await machine('alice');
     await expect(rpcClient(env, { token }).agentKeys.create({ name: 'Sneaky' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+});
+
+describe('files sent as JSON', () => {
+  const json = (method: string, path: string, token: string, body: unknown) =>
+    call(method, path, { token, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 255]);
+  const b64 = Buffer.from(png).toString('base64');
+
+  it('creates a Space with its files in one request, text and base64, and adds more later', async () => {
+    const { key } = await browser('alice').agentKeys.create({ name: 'Dot' });
+    const response = await json('POST', SPACE_ACCOUNT_ROUTES.spaces, key, {
+      title: 'Report',
+      files: [
+        { path: 'index.html', content: '<h1>Hi</h1><img src="chart.png">' },
+        // URL-safe, unpadded and with a data: prefix, as agents send it.
+        { path: 'chart.png', content: `data:image/png;base64,${b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`, encoding: 'base64' },
+      ],
+    });
+    expect(response.status).toBe(201);
+    const { space } = (await response.json()) as CreatedSpace;
+    expect(space.files.map((f) => [f.path, f.contentType])).toEqual([['chart.png', 'image/png'], ['index.html', 'text/html; charset=utf-8']]);
+    const share = parseShareUrl(space.shareUrl)!.shareToken;
+    expect(new Uint8Array(await (await call('GET', SPACE_PUBLIC_ROUTES.raw(share, 'chart.png'))).arrayBuffer())).toEqual(png);
+
+    const more = await json('POST', SPACE_WRITER_ROUTES.files(space.id), key, { files: [{ path: 'notes.md', content: '# Notes' }] });
+    expect(((await more.json()) as { files: { path: string }[] }).files.map((f) => f.path)).toEqual(['notes.md']);
+    // A raw POST does what PUT does.
+    expect((await call('POST', SPACE_WRITER_ROUTES.file(space.id, 'raw.txt'), { token: key, body: 'raw' })).status).toBe(200);
+    expect(await (await call('GET', SPACE_PUBLIC_ROUTES.raw(share, 'raw.txt'))).text()).toBe('raw');
+  });
+
+  it('checks every file before making the Space, and names the file that is wrong', async () => {
+    const { key } = await browser('alice').agentKeys.create({ name: 'Dot' });
+    const bad = await json('POST', SPACE_ACCOUNT_ROUTES.spaces, key, {
+      title: 'Report', files: [{ path: 'ok.txt', content: 'x' }, { path: 'img.png', content: 'not base64!', encoding: 'base64' }],
+    });
+    expect(bad.status).toBe(400);
+    expect(((await bad.json()) as { error: { message: string } }).error.message).toBe('img.png: content is not valid base64.');
+    const duplicate = await json('POST', SPACE_ACCOUNT_ROUTES.spaces, key, { title: 'R', files: [{ path: 'a', content: '' }, { path: 'a', content: '' }] });
+    expect(duplicate.status).toBe(400);
+    expect((await browser('alice').spaces.list()).spaces).toEqual([]);
   });
 });
 
