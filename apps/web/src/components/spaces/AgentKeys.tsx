@@ -13,6 +13,7 @@ const agentPrompt = (key: string) =>
     'You can publish files to my AgentSync Spaces: live pages anyone with the link can open.',
     `Agent Key (keep it secret, send it only to ${serverUrl()}): ${key}`,
     `How to use it: ${serverUrl()}/docs/spaces-api.md`,
+    'If a request fails twice the same way, stop and tell me its status code and response body.',
   ].join('\n');
 
 /**

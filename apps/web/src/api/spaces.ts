@@ -1,6 +1,7 @@
 import {
-  normalizeSpacePath, SPACE_ERROR_STATUS, SPACE_MAX_PARTS, shareTokenSchema, spaceCreateSchema, spaceStatus,
-  spaceUploadCompleteSchema, spaceUploadStartSchema, spaceWriterUpdateSchema,
+  normalizeSpacePath, SPACE_ERROR_STATUS, SPACE_LIMITS, SPACE_MAX_PARTS, SPACE_WRITER_ROUTES, shareTokenSchema,
+  spaceCreateWithFilesSchema, spaceFilesUploadSchema, spaceStatus, spaceUploadCompleteSchema, spaceUploadStartSchema,
+  spaceWriterUpdateSchema, type SpaceJsonFile,
 } from '@agentsync/contract';
 import type { z } from 'zod';
 import { Hono, type Context } from 'hono';
@@ -13,6 +14,7 @@ import { isInertType } from '../spaces/content-type';
 import { acceptQuality } from '../spaces/routing';
 import { HUB_STALE_STATUS, HUB_STATE_HEADER, hubStateOf } from '../spaces/hub-protocol';
 import { SpaceError, spacesService } from '../spaces/service';
+import { BodyTooLarge, readLimited } from '../spaces/storage';
 
 type HonoEnv = { Bindings: Env };
 type SpaceContext = Context<HonoEnv>;
@@ -53,40 +55,64 @@ function pathIn(c: SpaceContext, prefix: RegExp): string {
   return path;
 }
 
-const bearer = (c: SpaceContext) => c.req.header('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+/** Who a request's `Authorization` header is: an account (Agent Key or Machine token) or one Space (Write Token). */
+type Credential = { kind: 'account'; userId: string } | { kind: 'write'; row: SpaceRow };
 
-/** The user an Agent Key or Machine token acts for, or `null`. A Write Token acts for one Space, not an account. */
-async function accountOf(c: SpaceContext, token: string | undefined): Promise<string | null> {
-  if (token?.startsWith('ask_')) return (await authenticateAgentKey(c.env, token))?.userId ?? null;
-  if (token?.startsWith('as_')) return (await authenticateMachine(c.env, token))?.userId ?? null;
-  return null;
+const unauthorized = (message: string) => new SpaceError('UNAUTHORIZED', message);
+
+/**
+ * The request's credential, else `UNAUTHORIZED` saying exactly what is wrong with it, so an agent can tell a
+ * missing header from a mistyped, revoked or wrong kind of key. `Bearer` may be left out. An unknown key and
+ * a revoked one get the same answer, so the server never confirms which keys existed.
+ */
+async function credential(c: SpaceContext): Promise<Credential> {
+  const header = c.req.header('Authorization')?.trim();
+  if (!header) throw unauthorized('No key was sent. Send the Agent Key in the header `Authorization: Bearer ask_…`.');
+  const token = header.match(/^(?:Bearer\s+)?(\S+)$/i)?.[1];
+  if (!token) throw unauthorized('The Authorization header must be `Bearer <key>` and nothing else.');
+  if (token.startsWith('asw_')) {
+    const row = await getSpaceByWriteToken(c.env, token);
+    if (!row) throw unauthorized('This Write Token is unknown: it was mistyped, or its Space was deleted.');
+    return { kind: 'write', row };
+  }
+  if (token.startsWith('ask_')) {
+    const key = await authenticateAgentKey(c.env, token);
+    if (!key) throw unauthorized('This Agent Key is unknown or was revoked. Ask the account owner for a new one.');
+    return { kind: 'account', userId: key.userId };
+  }
+  if (token.startsWith('as_')) {
+    const machine = await authenticateMachine(c.env, token);
+    if (!machine) throw unauthorized('This Machine token is unknown: the Machine was deleted. Run `agentsync init` again.');
+    return { kind: 'account', userId: machine.userId };
+  }
+  throw unauthorized('That is not an AgentSync key. Agent Keys start with `ask_` (Write Tokens with `asw_`, Machine tokens with `as_`).');
 }
 
-/** The user an account route acts for, else `UNAUTHORIZED`. */
+/** The user an account route acts for: an Agent Key or Machine token, never a Write Token. */
 async function account(c: SpaceContext): Promise<string> {
-  const userId = await accountOf(c, bearer(c));
-  if (!userId) throw new SpaceError('UNAUTHORIZED', 'An Agent Key or a Machine token is required (Authorization: Bearer …).');
-  return userId;
+  const who = await credential(c);
+  if (who.kind === 'write') {
+    throw unauthorized('A Write Token reaches only its own Space. Creating and listing Spaces need an Agent Key (`ask_…`).');
+  }
+  return who.userId;
 }
 
 /**
  * The Space in the URL, if the request carries its Write Token, or an Agent Key or Machine token of its
- * owner (else `UNAUTHORIZED`). With `write`, it must not be expired: every mutation fails with
- * `SPACE_EXPIRED` until the owner revives it.
+ * owner. A valid key and an id outside its account is `NOT_FOUND`, the same for another account's Space
+ * as for none. With `write`, it must not be expired: every mutation fails with `SPACE_EXPIRED` until the
+ * owner revives it.
  */
 async function writer(c: SpaceContext, { write }: { write: boolean }) {
-  const token = bearer(c);
+  const who = await credential(c);
   const id = c.req.param('id')!;
   let row: SpaceRow | undefined;
-  if (token?.startsWith('asw_')) {
-    row = await getSpaceByWriteToken(c.env, token);
+  if (who.kind === 'write') {
+    if (who.row.id !== id) throw unauthorized(`This Write Token belongs to another Space, not ${id}.`);
+    row = who.row;
   } else {
-    const userId = await accountOf(c, token);
-    row = userId ? await getUserSpace(c.env, userId, id) : undefined;
-  }
-  // Another Space's token, or another account's key, answers like a wrong one, so neither reveals whether the id exists.
-  if (!row || row.id !== id) {
-    throw new SpaceError('UNAUTHORIZED', 'This Space\'s Write Token, or an Agent Key or Machine token of its owner, is required (Authorization: Bearer …).');
+    row = await getUserSpace(c.env, who.userId, id);
+    if (!row) throw new SpaceError('NOT_FOUND', `No Space with id ${id} in this account. GET /api/spaces lists them.`);
   }
   if (write && spaceStatus(row) === 'expired') {
     throw new SpaceError('SPACE_EXPIRED', 'This Space has expired. Its owner can revive it at /spaces.');
@@ -118,11 +144,96 @@ async function ownerSpace(c: SpaceContext): Promise<SpaceRow> {
   return row;
 }
 
+/** `value` parsed with `schema`, or `INVALID_REQUEST` naming the first field that is wrong. */
+function parsedBody<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
+  const body = schema.safeParse(value);
+  if (body.success) return body.data;
+  const issue = body.error.issues[0];
+  throw new SpaceError('INVALID_REQUEST', issue ? `${issue.path.length ? `${issue.path.join('.')}: ` : ''}${issue.message}` : 'Invalid body.');
+}
+
 /** The request's JSON body parsed with `schema`, or `INVALID_REQUEST`. */
 async function jsonBody<T extends z.ZodType>(c: SpaceContext, schema: T): Promise<z.output<T>> {
-  const body = schema.safeParse(await c.req.json().catch(() => undefined));
-  if (!body.success) throw new SpaceError('INVALID_REQUEST', body.error.issues[0]?.message ?? 'Invalid body.');
-  return body.data;
+  return parsedBody(schema, await c.req.json().catch(() => undefined));
+}
+
+const JSON_FILES_LIMIT = SPACE_LIMITS.jsonBytes;
+
+/** A JSON body that may hold files, read up to `JSON_FILES_LIMIT` bytes and parsed with `schema`. */
+async function filesJsonBody<T extends z.ZodType>(c: SpaceContext, schema: T): Promise<z.output<T>> {
+  const tooLarge = () => new SpaceError('FILE_TOO_LARGE',
+    `A JSON body may be at most ${JSON_FILES_LIMIT / 1024 / 1024} MB. Send bigger files one per request with PUT or POST ${SPACE_WRITER_ROUTES.file('<id>', '<path>')}, or as a multipart upload.`);
+  const length = contentLength(c);
+  if (length !== null && length > JSON_FILES_LIMIT) throw tooLarge();
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = await readLimited(c.req.raw.body, JSON_FILES_LIMIT, length);
+  } catch (error) {
+    if (error instanceof BodyTooLarge) throw tooLarge();
+    throw error;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new SpaceError('INVALID_REQUEST', 'The body is not valid JSON.');
+  }
+  return parsedBody(schema, json);
+}
+
+/**
+ * The bytes of files sent as JSON. Base64 may be standard or URL-safe, with or without padding, line
+ * breaks or a `data:…;base64,` prefix, as agents tend to send it.
+ */
+function decodeJsonFiles(files: readonly SpaceJsonFile[]) {
+  return files.map(({ path, content, encoding, contentType }) => ({
+    path,
+    bytes: encoding === 'utf8' ? new TextEncoder().encode(content) : decodeBase64(path, content),
+    contentType: contentType ?? null,
+  }));
+}
+
+/** Each base64 character's 6-bit value by char code, for both alphabets (`+/` and URL-safe `-_`); -1 otherwise. */
+const BASE64_VALUES = (() => {
+  const values = new Int8Array(128).fill(-1);
+  [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'].forEach((char, value) => { values[char.charCodeAt(0)] = value; });
+  values['-'.charCodeAt(0)] = 62;
+  values['_'.charCodeAt(0)] = 63;
+  return values;
+})();
+
+/**
+ * Base64 `content` as bytes, in one pass straight into one buffer, with no intermediate strings: the body
+ * already sits in memory several times over. Skips a `data:…,` prefix and whitespace; `=` padding is
+ * optional but ends the data.
+ */
+function decodeBase64(path: string, content: string): Uint8Array<ArrayBuffer> {
+  const invalid = () => new SpaceError('INVALID_REQUEST', `${path}: content is not valid base64.`);
+  const start = content.startsWith('data:') ? content.indexOf(',') + 1 : 0;
+  const bytes = new Uint8Array(Math.floor(((content.length - start) * 3) / 4));
+  let size = 0;
+  let buffer = 0;
+  let bits = 0;
+  let padded = false;
+  for (let i = start; i < content.length; i++) {
+    const code = content.charCodeAt(i);
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (code === 0x3d) {
+      padded = true;
+      continue;
+    }
+    const value = code < 128 ? BASE64_VALUES[code]! : -1;
+    if (value < 0 || padded) throw invalid();
+    buffer = ((buffer << 6) | value) & 0xffff;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes[size++] = (buffer >> bits) & 0xff;
+    }
+  }
+  // A lone trailing character (6 bits) can't make a byte.
+  if (bits >= 6) throw invalid();
+  return size === bytes.length ? bytes : bytes.slice(0, size);
 }
 
 /** The request's `Content-Length`, or `null` without a valid one. */
@@ -166,7 +277,22 @@ spacesApi.get('/api/spaces', async (c) => c.json(await spacesService(c.env).list
 
 spacesApi.post('/api/spaces', async (c) => {
   const userId = await account(c);
-  return c.json(await spacesService(c.env).create(userId, await jsonBody(c, spaceCreateSchema)), 201);
+  const { files, ...input } = await filesJsonBody(c, spaceCreateWithFilesSchema);
+  // Decoded before the Space is made, so a bad file leaves nothing behind.
+  const decoded = files ? decodeJsonFiles(files) : [];
+  const service = spacesService(c.env);
+  const created = await service.create(userId, input);
+  if (!decoded.length) return c.json(created, 201);
+  const row = (await getUserSpace(c.env, userId, created.space.id))!;
+  try {
+    await service.putFiles(row, decoded);
+  } catch (error) {
+    if (!(error instanceof SpaceError)) throw error;
+    throw new SpaceError(error.code, `Created Space ${row.id} (${created.space.shareUrl}), but ${error.message} ` +
+      `Send the rest with POST ${SPACE_WRITER_ROUTES.files(row.id)}.`);
+  }
+  const fresh = (await getUserSpace(c.env, userId, row.id)) ?? row;
+  return c.json({ ...created, space: await service.publicSpace(fresh) }, 201);
 });
 
 // Writer routes: Write Token, or the owner's Agent Key or Machine token.
@@ -187,7 +313,15 @@ spacesApi.delete('/api/spaces/:id', async (c) => {
 
 const FILE_PREFIX = /^\/api\/spaces\/[^/]+\/files\//;
 
-spacesApi.put('/api/spaces/:id/files/*', async (c) => {
+// Several files as JSON, for clients that can only POST JSON. Registered before the raw route below.
+spacesApi.post('/api/spaces/:id/files', async (c) => {
+  const row = await writer(c, { write: true });
+  const { files } = await filesJsonBody(c, spaceFilesUploadSchema);
+  return c.json({ files: await spacesService(c.env).putFiles(row, decodeJsonFiles(files)) });
+});
+
+// One file as the raw body. `POST` does the same as `PUT`, for clients that can't send `PUT`.
+spacesApi.on(['PUT', 'POST'], '/api/spaces/:id/files/*', async (c) => {
   const row = await writer(c, { write: true });
   const path = pathIn(c, FILE_PREFIX);
   const file = await spacesService(c.env).putFile(row, path, {

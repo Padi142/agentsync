@@ -142,6 +142,18 @@ export function spacesService(env: Env) {
     return null;
   }
 
+  /** Write `bytes` to R2 as the new version of `path`, then `record` it. `sha256`, if given, must match them. */
+  async function store(row: SpaceRow, path: string, bytes: Uint8Array<ArrayBuffer>, declaredType: string | null, declaredSha: string | null) {
+    const sha256 = await sha256Hex(bytes);
+    if (declaredSha !== null && declaredSha.toLowerCase() !== sha256) {
+      throw new SpaceError('INVALID_REQUEST', 'X-Content-SHA256 does not match the uploaded bytes.');
+    }
+    const contentType = contentTypeFor(path, declaredType);
+    const r2Key = newObjectKey(row.id);
+    await env.SPACES_BUCKET.put(r2Key, bytes, { sha256, httpMetadata: { contentType } });
+    return record(row, path, { size: bytes.byteLength, contentType, sha256, r2Key });
+  }
+
   /**
    * Point `path` at the R2 object `file.r2Key`, already written, replacing any older version, and tell the
    * viewers. D1 checks the limits once more; if it refuses (another upload took the room meanwhile, or the
@@ -292,14 +304,30 @@ export function spacesService(env: Env) {
         if (error instanceof BodyTooLarge) throw limitError(error.size, room) ?? error;
         throw error;
       }
-      const sha256 = await sha256Hex(bytes);
-      if (upload.sha256 !== null && upload.sha256.toLowerCase() !== sha256) {
-        throw new SpaceError('INVALID_REQUEST', 'X-Content-SHA256 does not match the uploaded bytes.');
+      return store(row, path, bytes, upload.contentType, upload.sha256);
+    },
+
+    /**
+     * Write files already in memory (from a JSON body) to `space`, one after another, each checked against
+     * the limits like `putFile`. A failure names its file; the files before it stay written.
+     */
+    async putFiles(space: SpaceRow, files: readonly { path: string; bytes: Uint8Array<ArrayBuffer>; contentType: string | null }[]) {
+      const written: SpaceFile[] = [];
+      let row = space;
+      for (const { path, bytes, contentType } of files) {
+        try {
+          // Read again after each write, so room a replaced file freed (or another upload took) counts.
+          if (written.length) row = (await getUserSpace(env, row.userId, row.id)) ?? row;
+          const error = limitError(bytes.byteLength, { file: SPACE_LIMITS.partBytes, ...await roomFor(row, path) });
+          if (error) throw error;
+          written.push(await store(row, path, bytes, contentType, null));
+        } catch (error) {
+          if (!(error instanceof SpaceError)) throw error;
+          const done = written.length ? ` ${written.map((file) => file.path).join(', ')} ${written.length === 1 ? 'was' : 'were'} written.` : '';
+          throw new SpaceError(error.code, `${path}: ${error.message}${done}`);
+        }
       }
-      const contentType = contentTypeFor(path, upload.contentType);
-      const r2Key = newObjectKey(row.id);
-      await env.SPACES_BUCKET.put(r2Key, bytes, { sha256, httpMetadata: { contentType } });
-      return record(row, path, { size: bytes.byteLength, contentType, sha256, r2Key });
+      return written;
     },
 
     /**
