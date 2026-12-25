@@ -8,6 +8,7 @@ import {
   getAppOrigin, handleLogin, handleCallback, handleLogout, handleEmailStart, handleEmailVerify, getSession,
   type AuthSession,
 } from '../auth';
+import { docMarkdown } from '../docs';
 import type { Env } from '../env';
 
 type HonoEnv = { Bindings: Env };
@@ -27,8 +28,9 @@ api.use('*', async (c, next) => {
   if (unsafe && (origin ? origin !== getAppOrigin(c.env) : c.req.header('Cookie') !== undefined)) {
     return c.json({ error: 'Invalid request origin.' }, 403);
   }
-  if (unsafe && c.req.path.startsWith('/api/spaces/') && c.req.header('Cookie') !== undefined) {
-    return c.json({ error: { code: 'UNAUTHORIZED', message: 'Use a Write Token or Machine token, not cookies.' } }, 401);
+  const spacesPath = c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/');
+  if (unsafe && spacesPath && c.req.header('Cookie') !== undefined) {
+    return c.json({ error: { code: 'UNAUTHORIZED', message: 'Use an Agent Key, Write Token or Machine token, not cookies.' } }, 401);
   }
   await next();
 });
@@ -56,6 +58,10 @@ api.use('/rpc/*', async (c, next) => {
   });
   if (matched) return c.newResponse(response.body, response);
   await next();
+});
+api.get('/docs/:file{[a-z-]+\\.md}', (c) => {
+  const body = docMarkdown(c.req.param('file').slice(0, -3), getAppOrigin(c.env));
+  return body === undefined ? c.notFound() : c.body(body, 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
 });
 api.route('/', spacesApi);
 api.all('*', (c) => c.notFound());

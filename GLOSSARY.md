@@ -91,5 +91,9 @@ An unguessable read-only URL that grants anyone access to a Space without an Age
 _Avoid_: Public URL, access link, view link
 
 **Write Token**:
-The one-time secret returned when a Space is created, which can upload, edit, or remove its files from anywhere. Stored only as a hash on the server and never saved in global CLI config. Machines registered to the Space's owner can write without it.
+The one-time secret returned when a Space is created, which can upload, edit, or remove its files from anywhere. Stored only as a hash on the server and never saved in global CLI config. Machines registered to the Space's owner, and the owner's Agent Keys, can write without it.
 _Avoid_: Edit key, space key, upload token
+
+**Agent Key**:
+A secret (`ask_…`) a signed-in user makes on the dashboard for one agent that isn't on a Machine, such as a chat assistant. It can create, list and write every Space of the account over HTTP, and nothing else. Revoking it deletes it.
+_Avoid_: API key, space key, bot token

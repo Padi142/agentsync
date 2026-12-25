@@ -26,7 +26,8 @@ const isApiPath = (pathname: string) =>
   pathname.startsWith('/login/') ||
   pathname === '/callback' ||
   pathname === '/logout' ||
-  pathname === '/api/auth/get-session';
+  pathname === '/api/auth/get-session' ||
+  /^\/docs\/[a-z-]+\.md$/.test(pathname);
 
 const app = createServerEntry({
   fetch(request, env) {

@@ -526,7 +526,7 @@ export const spaceFileSchema = z.object({
   updatedAt: wireDate,
 });
 
-/** What anyone with the Share Link sees (`GET /s/<token>.json`), and what a Write Token reads (`GET /api/spaces/<id>`). */
+/** What anyone with the Share Link sees (`GET /s/<token>.json`), and what a writer reads (`GET /api/spaces/<id>`). */
 export const publicSpaceSchema = z.object({
   id,
   title: spaceTitleSchema,
@@ -554,6 +554,21 @@ export const spaceDetailSchema = spaceSchema.extend({ files: z.array(spaceFileSc
 export const createdSpaceSchema = z.object({
   space: publicSpaceSchema,
   writeToken: z.string().min(1),
+});
+
+/** A new Space: the input of `spaces.create`, and the body of `POST SPACE_ACCOUNT_ROUTES.spaces`. */
+export const spaceCreateSchema = z.object({
+  title: spaceTitleSchema,
+  summary: spaceSummarySchema.optional(),
+  /** Default: `7d`. */
+  expires: spaceExpirySchema.optional(),
+});
+
+/** Every Space of an account, active, private and expired, newest first, with the account's storage use. */
+export const spaceListSchema = z.object({
+  spaces: z.array(spaceSchema),
+  usedBytes: z.number().int().min(0),
+  limitBytes: z.number().int().positive(),
 });
 
 /**
@@ -626,8 +641,17 @@ export const spaceUploadCompleteSchema = z.object({
 });
 
 /**
- * The writer routes. Each takes `Authorization: Bearer <token>`: the Space's Write Token, or a Machine token of
- * the Space's owner, so any agent on the owner's Machines can change it. Never a cookie.
+ * The account routes: the Spaces of the caller's account. They take `Authorization: Bearer <token>` with an
+ * Agent Key (`ask_…`) or a Machine token (`as_…`), never a Write Token or a cookie.
+ */
+export const SPACE_ACCOUNT_ROUTES = {
+  /** `GET` → `spaceListSchema`. `POST` with `spaceCreateSchema` → `createdSpaceSchema` (status 201). */
+  spaces: '/api/spaces',
+} as const;
+
+/**
+ * The writer routes. Each takes `Authorization: Bearer <token>`: the Space's Write Token, or an Agent Key or
+ * Machine token of the Space's owner, so any of the owner's agents can change it. Never a cookie.
  * Binary uploads go here rather than through oRPC so they stream as raw bodies.
  *
  * A file of at most `SPACE_LIMITS.partBytes` is one `PUT` to `file`. A larger one (up to `fileBytes`) is a
@@ -686,6 +710,28 @@ export function parseShareUrl(url: string): { origin: string; shareToken: string
   const match = url.trim().match(/^(https?:\/\/[^/?#\s]+)\/s\/([A-Za-z0-9_-]{32})(?:\.md|\.json)?(?:[/?#].*)?$/i);
   return match?.[1] && match[2] ? { origin: match[1].toLowerCase(), shareToken: match[2] } : null;
 }
+
+// Agent Keys
+
+/** An Agent Key's name, usually the agent it is for: trimmed, 1–100 characters. */
+export const agentKeyNameSchema = z.string().trim().min(1).max(100);
+
+/** Agent Keys one account may have at once. */
+export const AGENT_KEY_LIMIT = 20;
+
+/**
+ * An Agent Key as the dashboard lists it. The key (`ask_…`) lets an agent that isn't on a Machine create,
+ * list and write the account's Spaces over `SPACE_ACCOUNT_ROUTES` and `SPACE_WRITER_ROUTES`, and nothing else.
+ */
+export const agentKeySchema = z.object({
+  id,
+  name: agentKeyNameSchema,
+  createdAt: z.date(),
+  lastUsedAt: z.date().nullable(),
+});
+
+/** `agentKeys.create` answers with the key once; the server keeps only its hash. */
+export const createdAgentKeySchema = z.object({ agentKey: agentKeySchema, key: z.string().min(1) });
 
 // Errors
 
@@ -982,20 +1028,11 @@ const spaceIdInput = z.object({ spaceId: id });
 const spaces = {
   /** Create an empty Space owned by the Machine's user. Returns the Write Token once. */
   create: machineProcedure
-    .input(z.object({
-      title: spaceTitleSchema,
-      summary: spaceSummarySchema.optional(),
-      /** Default: `7d`. */
-      expires: spaceExpirySchema.optional(),
-    }))
+    .input(spaceCreateSchema)
     .output(createdSpaceSchema)
     .errors({ QUOTA_EXCEEDED: { status: 413 } }),
-  /** Every Space of the user, active, private and expired, newest first, with the account's storage use. */
-  list: sessionProcedure.output(z.object({
-    spaces: z.array(spaceSchema),
-    usedBytes: z.number().int().min(0),
-    limitBytes: z.number().int().positive(),
-  })),
+  /** Every Space of the user (`spaceListSchema`). */
+  list: sessionProcedure.output(spaceListSchema),
   get: sessionProcedure.input(spaceIdInput).output(spaceDetailSchema).errors(notFoundError),
   /**
    * Rename, extend, make permanent (`expires: 'never'`), revive an expired Space (any `expires`; same Share Link),
@@ -1020,6 +1057,19 @@ const spaces = {
     .errors(notFoundError),
 };
 
+/** The signed-in user's Agent Keys. Only a browser session manages them. */
+const agentKeys = {
+  /** Oldest first. */
+  list: sessionProcedure.output(z.array(agentKeySchema)),
+  /** A new key, returned once. */
+  create: sessionProcedure
+    .input(z.object({ name: agentKeyNameSchema }))
+    .output(createdAgentKeySchema)
+    .errors({ KEY_LIMIT: { status: 409, message: `An account can have at most ${AGENT_KEY_LIMIT} Agent Keys.` } }),
+  /** Delete the key; it stops working at once. The Spaces it made stay. */
+  revoke: sessionProcedure.input(z.object({ keyId: id })).output(z.void()).errors(notFoundError),
+};
+
 export const contract = {
   health: publicProcedure.output(z.object({ ok: z.literal(true) })),
   /** The signed-in browser user, or `null`. */
@@ -1030,6 +1080,7 @@ export const contract = {
   conflicts,
   skills,
   spaces,
+  agentKeys,
 };
 
 export type Contract = typeof contract;
@@ -1084,6 +1135,10 @@ export type PublicSpace = z.infer<typeof publicSpaceSchema>;
 export type Space = z.infer<typeof spaceSchema>;
 export type SpaceDetail = z.infer<typeof spaceDetailSchema>;
 export type CreatedSpace = z.infer<typeof createdSpaceSchema>;
+export type SpaceCreate = z.infer<typeof spaceCreateSchema>;
+export type SpaceList = z.infer<typeof spaceListSchema>;
+export type AgentKey = z.infer<typeof agentKeySchema>;
+export type CreatedAgentKey = z.infer<typeof createdAgentKeySchema>;
 export type SpaceEvent = z.infer<typeof spaceEventSchema>;
 export type SpaceErrorCode = z.infer<typeof spaceErrorCodeSchema>;
 export type SpaceWriterUpdate = z.infer<typeof spaceWriterUpdateSchema>;

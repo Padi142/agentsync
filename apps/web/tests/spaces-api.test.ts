@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import {
-  SPACE_LIMITS, SPACE_MAX_PARTS, SPACE_OWNER_ROUTES, SPACE_PUBLIC_ROUTES, SPACE_WRITER_ROUTES, parseShareUrl, type CreatedSpace,
-  type SpaceUploadPart,
+  SPACE_ACCOUNT_ROUTES, SPACE_LIMITS, SPACE_MAX_PARTS, SPACE_OWNER_ROUTES, SPACE_PUBLIC_ROUTES, SPACE_WRITER_ROUTES, parseShareUrl,
+  type CreatedSpace, type SpaceList, type SpaceUploadPart,
 } from '@agentsync/contract';
 import type { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -94,7 +94,7 @@ const setExpiresAt = (spaceId: string, at: number | null) =>
   env.DB.prepare('UPDATE space SET expires_at = ? WHERE id = ?').bind(at, spaceId).run();
 
 describe('who may act on a Space', () => {
-  it("lets any of the owner's Machines write its Spaces, but not list or manage them, nor another account's", async () => {
+  it("lets any of the owner's Machines write its Spaces, but not manage them from the dashboard API, nor another account's", async () => {
     const { space } = await createSpace();
     // A different Machine of the same account, without the Write Token.
     const { token: sibling, client: cli } = await machine('alice');
@@ -161,6 +161,52 @@ describe('who may act on a Space', () => {
     await expect(browser('bob').spaces.delete({ spaceId: space.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect((await browser('bob').spaces.list()).spaces).toEqual([]);
     expect((await browser('alice').spaces.get({ spaceId: space.id })).files.map((f) => f.path)).toEqual(['a.txt']);
+  });
+});
+
+describe('Agent Keys', () => {
+  const createWithKey = (key: string, body: unknown) =>
+    call('POST', SPACE_ACCOUNT_ROUTES.spaces, { token: key, body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } });
+
+  it("create, list and write every Space of the account, and reach nothing else", async () => {
+    const { key, agentKey } = await browser('alice').agentKeys.create({ name: '  Dot  ' });
+    expect(key).toMatch(/^ask_[A-Za-z0-9_-]{43}$/);
+    expect(agentKey.name).toBe('Dot');
+    const fromMachine = await createSpace('alice', 'From a Machine');
+
+    const response = await createWithKey(key, { title: 'From Dot', expires: '30d' });
+    expect(response.status).toBe(201);
+    const { space } = (await response.json()) as CreatedSpace;
+    expect((await put(space.id, 'index.html', key, '<h1>hi</h1>', { 'Content-Type': 'text/html' })).status).toBe(200);
+    expect((await put(fromMachine.space.id, 'a.txt', key, 'hi')).status).toBe(200);
+
+    const list = (await (await call('GET', SPACE_ACCOUNT_ROUTES.spaces, { token: key })).json()) as SpaceList;
+    expect(list.spaces.map((s) => [s.title, s.fileCount])).toEqual([['From Dot', 1], ['From a Machine', 1]]);
+    expect((await browser('alice').agentKeys.list())[0]!.lastUsedAt).not.toBeNull();
+
+    // Not another account's Spaces, nor the Template or Machines over oRPC.
+    const bobs = await createSpace('bob');
+    expect((await put(bobs.space.id, 'a.txt', key, 'theirs')).status).toBe(401);
+    await expect(rpcClient(env, { token: key }).template.get()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    // A Write Token reaches its own Space only, never the account routes.
+    expect((await call('GET', SPACE_ACCOUNT_ROUTES.spaces, { token: fromMachine.writeToken })).status).toBe(401);
+    expect((await createWithKey(fromMachine.writeToken, { title: 'Nope' })).status).toBe(401);
+  });
+
+  it('stop working once revoked, leaving their Spaces', async () => {
+    const owner = browser('alice');
+    const { key, agentKey } = await owner.agentKeys.create({ name: 'Hermes' });
+    const { space } = (await (await createWithKey(key, { title: 'Notes' })).json()) as CreatedSpace;
+    await owner.agentKeys.revoke({ keyId: agentKey.id });
+    expect((await put(space.id, 'a.txt', key, 'hi')).status).toBe(401);
+    expect((await call('GET', SPACE_ACCOUNT_ROUTES.spaces, { token: key })).status).toBe(401);
+    expect((await owner.spaces.list()).spaces.map((s) => s.id)).toEqual([space.id]);
+    await expect(browser('bob').agentKeys.revoke({ keyId: agentKey.id })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
+  it('are managed only from a browser session', async () => {
+    const { token } = await machine('alice');
+    await expect(rpcClient(env, { token }).agentKeys.create({ name: 'Sneaky' })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });
 

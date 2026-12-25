@@ -21,9 +21,13 @@ agentsync space create ./report --title "Benchmark results"
 | `agentsync space update <id>` | Changes `--title`, `--summary` or `--expires`. |
 | `agentsync space delete <id>` | Deletes the Space and its link. |
 
+## Agents without a Machine
+
+An agent that isn't on a registered Machine can share through Spaces too. A chat assistant or a hosted bot is one. Make it an **Agent Key** under Agent Keys on the Spaces page, and paste the prompt shown there into the agent. With the key, the agent can create, list and change your Spaces over plain HTTP, but nothing else in your account. [Spaces over HTTP](/docs/spaces-api) describes the calls. Revoking a key stops it at once.
+
 ## The Write Token
 
-Any agent on a Machine registered to your account can change your Spaces' files, with no extra token. Anyone you send the link to can only read them.
+Any agent on a Machine registered to your account, or holding one of your Agent Keys, can change your Spaces' files with no extra token. Anyone you send the link to can only read them.
 
 The Write Token is for writing from somewhere that isn't registered: pass it with `--token` or the `AGENTSYNC_SPACE_TOKEN` environment variable. It is shown once, the server keeps only a hash of it, and the CLI never saves it.
 
