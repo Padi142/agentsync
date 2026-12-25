@@ -1,16 +1,20 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { Command, CopyButton } from '../../components/Copy';
+import { AgentKeys } from '../../components/spaces/AgentKeys';
 import { formatBytes } from '../../components/spaces/files';
 import { SpaceMenu, SpaceState, useSpaceActions } from '../../components/spaces/SpaceActions';
 import { rpc } from '../../rpc';
 
 export const Route = createFileRoute('/_app/spaces/')({
-  loader: () => rpc.spaces.list(),
+  loader: async () => {
+    const [list, keys] = await Promise.all([rpc.spaces.list(), rpc.agentKeys.list()]);
+    return { ...list, keys };
+  },
   component: Spaces,
 });
 
 function Spaces() {
-  const { spaces, usedBytes, limitBytes } = Route.useLoaderData();
+  const { spaces, usedBytes, limitBytes, keys } = Route.useLoaderData();
   const actions = useSpaceActions();
   const { status } = actions;
   return (
@@ -55,6 +59,7 @@ function Spaces() {
           ))}
         </ul>
       )}
+      <AgentKeys keys={keys} />
     </div>
   );
 }

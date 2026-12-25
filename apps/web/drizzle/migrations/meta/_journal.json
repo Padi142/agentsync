@@ -71,6 +71,13 @@
       "when": 1795372278275,
       "tag": "0010_skill_request_decision",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798232453618,
+      "tag": "0011_agent_keys",
+      "breakpoints": true
     }
   ]
 }

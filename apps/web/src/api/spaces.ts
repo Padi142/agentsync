@@ -1,10 +1,11 @@
 import {
-  normalizeSpacePath, SPACE_ERROR_STATUS, SPACE_MAX_PARTS, shareTokenSchema, spaceStatus, spaceUploadCompleteSchema,
-  spaceUploadStartSchema, spaceWriterUpdateSchema,
+  normalizeSpacePath, SPACE_ERROR_STATUS, SPACE_MAX_PARTS, shareTokenSchema, spaceCreateSchema, spaceStatus,
+  spaceUploadCompleteSchema, spaceUploadStartSchema, spaceWriterUpdateSchema,
 } from '@agentsync/contract';
 import type { z } from 'zod';
 import { Hono, type Context } from 'hono';
 import { getSession } from '../auth';
+import { authenticateAgentKey } from '../db/agent-keys';
 import { authenticateMachine } from '../db/machines';
 import { getSpaceByShareToken, getSpaceByWriteToken, getUserSpace, type SpaceRow } from '../db/spaces';
 import type { Env } from '../env';
@@ -20,9 +21,11 @@ type SpaceContext = Context<HonoEnv>;
 const RAW_CSP = "sandbox; default-src 'none'";
 
 /**
- * The Spaces HTTP routes, beside oRPC because they stream raw bytes:
+ * The Spaces HTTP routes, beside oRPC because they stream raw bytes and plain HTTP clients use them:
+ * - Account routes at `/api/spaces` (`SPACE_ACCOUNT_ROUTES`): list and create. An Agent Key (`ask_…`) or a
+ *   Machine token (`as_…`) in the `Authorization` header.
  * - Writer routes under `/api/spaces/:id` (`SPACE_WRITER_ROUTES`). They read only the `Authorization`
- *   header: the Space's Write Token (`asw_…`) or a Machine token (`as_…`) of the Space's owner, never a cookie.
+ *   header: the Space's Write Token (`asw_…`), or an Agent Key or Machine token of the Space's owner, never a cookie.
  * - Public Share Link routes under `/s/:token` (`SPACE_PUBLIC_ROUTES`). They need no credentials and set none.
  * Failures answer `{ error: { code, message } }` with the status in `SPACE_ERROR_STATUS`.
  */
@@ -50,24 +53,40 @@ function pathIn(c: SpaceContext, prefix: RegExp): string {
   return path;
 }
 
+const bearer = (c: SpaceContext) => c.req.header('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+
+/** The user an Agent Key or Machine token acts for, or `null`. A Write Token acts for one Space, not an account. */
+async function accountOf(c: SpaceContext, token: string | undefined): Promise<string | null> {
+  if (token?.startsWith('ask_')) return (await authenticateAgentKey(c.env, token))?.userId ?? null;
+  if (token?.startsWith('as_')) return (await authenticateMachine(c.env, token))?.userId ?? null;
+  return null;
+}
+
+/** The user an account route acts for, else `UNAUTHORIZED`. */
+async function account(c: SpaceContext): Promise<string> {
+  const userId = await accountOf(c, bearer(c));
+  if (!userId) throw new SpaceError('UNAUTHORIZED', 'An Agent Key or a Machine token is required (Authorization: Bearer …).');
+  return userId;
+}
+
 /**
- * The Space in the URL, if the request carries its Write Token or a Machine token of its owner (else
- * `UNAUTHORIZED`). With `write`, it must not be expired: every mutation fails with `SPACE_EXPIRED` until
- * the owner revives it.
+ * The Space in the URL, if the request carries its Write Token, or an Agent Key or Machine token of its
+ * owner (else `UNAUTHORIZED`). With `write`, it must not be expired: every mutation fails with
+ * `SPACE_EXPIRED` until the owner revives it.
  */
 async function writer(c: SpaceContext, { write }: { write: boolean }) {
-  const token = c.req.header('Authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+  const token = bearer(c);
   const id = c.req.param('id')!;
   let row: SpaceRow | undefined;
   if (token?.startsWith('asw_')) {
     row = await getSpaceByWriteToken(c.env, token);
-  } else if (token?.startsWith('as_')) {
-    const machine = await authenticateMachine(c.env, token);
-    row = machine ? await getUserSpace(c.env, machine.userId, id) : undefined;
+  } else {
+    const userId = await accountOf(c, token);
+    row = userId ? await getUserSpace(c.env, userId, id) : undefined;
   }
-  // Another Space's token, or another account's Machine, answers like a wrong one, so neither reveals whether the id exists.
+  // Another Space's token, or another account's key, answers like a wrong one, so neither reveals whether the id exists.
   if (!row || row.id !== id) {
-    throw new SpaceError('UNAUTHORIZED', 'This Space\'s Write Token or a Machine token of its owner is required (Authorization: Bearer …).');
+    throw new SpaceError('UNAUTHORIZED', 'This Space\'s Write Token, or an Agent Key or Machine token of its owner, is required (Authorization: Bearer …).');
   }
   if (write && spaceStatus(row) === 'expired') {
     throw new SpaceError('SPACE_EXPIRED', 'This Space has expired. Its owner can revive it at /spaces.');
@@ -141,7 +160,16 @@ async function zipResponse(c: SpaceContext, row: SpaceRow, { cors }: { cors: boo
   return c.body(await spacesService(c.env).zip(row), 200, headers);
 }
 
-// Writer routes: Write Token or the owner's Machine token.
+// Account routes: an Agent Key or Machine token.
+
+spacesApi.get('/api/spaces', async (c) => c.json(await spacesService(c.env).list(await account(c))));
+
+spacesApi.post('/api/spaces', async (c) => {
+  const userId = await account(c);
+  return c.json(await spacesService(c.env).create(userId, await jsonBody(c, spaceCreateSchema)), 201);
+});
+
+// Writer routes: Write Token, or the owner's Agent Key or Machine token.
 
 spacesApi.get('/api/spaces/:id', async (c) => c.json(await spacesService(c.env).publicSpace(await writer(c, { write: false }))));
 

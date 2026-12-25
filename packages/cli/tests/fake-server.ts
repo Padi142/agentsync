@@ -333,6 +333,11 @@ export function fakeServer() {
       approveRequest: os.skills.approveRequest.handler(sessionOnly),
       rejectRequest: os.skills.rejectRequest.handler(sessionOnly),
     },
+    agentKeys: {
+      list: os.agentKeys.list.handler(sessionOnly),
+      create: os.agentKeys.create.handler(sessionOnly),
+      revoke: os.agentKeys.revoke.handler(sessionOnly),
+    },
   });
 
   function publicSpace(space: FakeSpace): PublicSpace {

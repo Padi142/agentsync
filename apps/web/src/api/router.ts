@@ -13,6 +13,7 @@ import { getTemplate, putTemplate, templateHistory, templateRevisionText } from 
 import { getVariables, putVariables, variablesHistory } from '../db/variables';
 import { pollDeviceFlow, startDeviceFlow } from '../device';
 import type { Env } from '../env';
+import { createAgentKey, listAgentKeys, revokeAgentKey } from '../db/agent-keys';
 import { getUserSpace } from '../db/spaces';
 import { SpaceError, spacesService } from '../spaces/service';
 import { RequestLimitError, skillFailure, skillsService, UnknownSkillsError } from '../skills/service';
@@ -335,6 +336,17 @@ export const router = os.router({
       const row = await ownSpace(context, input.spaceId, errors);
       await spaceCall(errors, () => service.deleteFile(row, input.path));
       return service.detail((await getUserSpace(context.env, context.userId, row.id)) ?? row);
+    }),
+  },
+  agentKeys: {
+    list: os.agentKeys.list.use(auth).handler(({ context }) => listAgentKeys(context.env, context.userId)),
+    create: os.agentKeys.create.use(auth).handler(async ({ context, input, errors }) => {
+      const created = await createAgentKey(context.env, context.userId, input.name);
+      if (!created) throw errors.KEY_LIMIT();
+      return created;
+    }),
+    revoke: os.agentKeys.revoke.use(auth).handler(async ({ context, input, errors }) => {
+      if (!await revokeAgentKey(context.env, context.userId, input.keyId)) throw errors.NOT_FOUND();
     }),
   },
 });

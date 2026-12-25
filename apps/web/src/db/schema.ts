@@ -391,10 +391,29 @@ export const spaceFile = sqliteTable(
   (table) => [primaryKey({ columns: [table.spaceId, table.path] })],
 );
 
+/**
+ * An Agent Key: lets an agent that isn't on a Machine create, list and write the user's Spaces, and nothing
+ * else (docs/adr/0007-…). The key itself is never stored, only its hash. Revoking deletes the row.
+ */
+export const agentKey = sqliteTable(
+  'agent_key',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    createdAt: timestamp('created_at'),
+    lastUsedAt: integer('last_used_at', { mode: 'timestamp_ms' }),
+  },
+  (table) => [index('agent_key_user_idx').on(table.userId)],
+);
+
 export const schema = {
   user, session, account, verification,
   template, templateRevision, machine, machineCredential,
   machineVariables, machineVariablesRevision, conflict, deviceAuthorization,
   skill, skillMachine, skillPinMove, skillSettings, skillExclusion, machineSkillReport, skillFolderVersion, skillRequest,
-  space, spaceFile,
+  space, spaceFile, agentKey,
 };

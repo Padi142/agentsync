@@ -4276,6 +4276,49 @@ button.sk-row {
   }
 }
 
+.sp-keys {
+  margin-top: 40px;
+}
+
+.sp-key-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+}
+
+.sp-key-form {
+  display: flex;
+  gap: 8px;
+  max-width: 420px;
+}
+
+.sp-key-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  font-size: 13px;
+}
+
+.sp-key-form input:focus {
+  outline: 2px solid var(--ink);
+  outline-offset: -1px;
+}
+
+.sp-key-created {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+}
+
+.sp-key-created .copy-block {
+  width: 100%;
+}
+
 .sp-row-main {
   display: block;
   min-width: 0;
