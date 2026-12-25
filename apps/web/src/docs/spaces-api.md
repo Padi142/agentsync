@@ -55,7 +55,7 @@ The viewer opens `index.html` first, then a single top-level `.html` or `.md` fi
 A file over 25 MB, up to 500 MB, goes up in parts:
 
 1. `POST /api/spaces/<id>/uploads` with `{ "path": "video.mp4", "size": 123456789 }` answers `{ "uploadId": "…" }`.
-2. `PUT /api/spaces/<id>/uploads/<uploadId>/parts/<n>` sends each part's bytes, numbered from 1. Every part but the last is exactly 26,214,400 bytes. Each answers `{ "partNumber", "etag" }`.
+2. `PUT /api/spaces/<id>/uploads/<uploadId>/parts/<n>` sends each part's bytes, numbered from 1, with a `Content-Length` header giving the part's exact size (a streamed body without one is refused). Every part but the last is exactly 26,214,400 bytes. Each answers `{ "partNumber", "etag" }`. With curl, `--data-binary @part1` sets the header for you.
 3. `POST /api/spaces/<id>/uploads/<uploadId>/complete` with `{ "path", "sha256": "<hex SHA-256 of the whole file>", "parts": [{ "partNumber", "etag" }, …] }` makes it the file.
 
 `DELETE /api/spaces/<id>/uploads/<uploadId>` drops an unfinished upload.
