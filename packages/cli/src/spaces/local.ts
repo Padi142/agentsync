@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { chmod, lstat, mkdir, open, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { normalizeSpacePath, SPACE_LIMITS } from '@agentsync/contract';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { normalizeSpacePath, spaceContentTypeForExtension, SPACE_LIMITS } from '@agentsync/contract';
 import { CliError, EXIT } from '../exit.js';
 
 /**
@@ -90,42 +90,8 @@ export function checkLimits(files: readonly { path: string; size: number }[]): v
   }
 }
 
-const CONTENT_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.htm': 'text/html; charset=utf-8',
-  '.md': 'text/markdown; charset=utf-8',
-  '.markdown': 'text/markdown; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.ts': 'text/plain; charset=utf-8',
-  '.tsx': 'text/plain; charset=utf-8',
-  '.py': 'text/plain; charset=utf-8',
-  '.sh': 'text/plain; charset=utf-8',
-  '.json': 'application/json',
-  '.csv': 'text/csv; charset=utf-8',
-  '.xml': 'application/xml',
-  '.yaml': 'text/yaml; charset=utf-8',
-  '.yml': 'text/yaml; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.pdf': 'application/pdf',
-  '.zip': 'application/zip',
-  '.apk': 'application/vnd.android.package-archive',
-  '.wasm': 'application/wasm',
-  '.woff2': 'font/woff2',
-  '.mp4': 'video/mp4',
-  '.mp3': 'audio/mpeg',
-};
-
 /** The `Content-Type` to upload `path` with, from its extension. */
-export const contentTypeFor = (path: string) => CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream';
+export const contentTypeFor = (path: string) => spaceContentTypeForExtension(path.replaceAll('\\', '/')) ?? 'application/octet-stream';
 
 /** Whether bytes of `contentType` can be printed as text: the server's text types (`isTextType`), plus SVG. */
 export const isText = (contentType: string) =>
@@ -150,6 +116,8 @@ export function localPath(root: string, remote: string): string {
  * can't carry a read, write or delete outside it. `create` makes missing ones; without it, a missing
  * one is `null`.
  */
+async function parentDirectory(root: string, remote: string, create: true): Promise<string>;
+async function parentDirectory(root: string, remote: string, create: false): Promise<string | null>;
 async function parentDirectory(root: string, remote: string, create: boolean): Promise<string | null> {
   let dir = resolve(root);
   for (const segment of remote.split('/').slice(0, -1)) {
@@ -191,7 +159,7 @@ export async function localHash(root: string, remote: string): Promise<string | 
 export async function writeLocal(root: string, remote: string, bytes: Uint8Array): Promise<void> {
   const target = localPath(root, remote);
   await mkdir(root, { recursive: true });
-  const dir = (await parentDirectory(root, remote, true))!;
+  const dir = await parentDirectory(root, remote, true);
   const temporary = join(dir, `.agentsync-${randomBytes(6).toString('hex')}.tmp`);
   try {
     await writeFile(temporary, bytes, { flag: 'wx' });

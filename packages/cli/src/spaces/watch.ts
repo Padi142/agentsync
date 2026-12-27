@@ -35,8 +35,9 @@ export async function watchSpace(options: WatchOptions): Promise<ClosedReason | 
     else await options.resync().catch((error: unknown) => {
       if (!transient(error)) throw error;
     });
+    if (options.signal.aborted) return null;
     options.warn(`Lost the connection to the Space; reconnecting in ${delay / 1000}s…`);
-    await Promise.race([options.sleep(delay), aborted(options.signal)]);
+    await pause(delay, options);
     if (options.signal.aborted) return null;
     delay = Math.min(delay * 2, MAX_DELAY_MS);
   }
@@ -54,8 +55,17 @@ const json = (text: string): unknown => {
 const transient = (error: unknown) =>
   error instanceof TypeError || (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'));
 
-const aborted = (signal: AbortSignal) =>
-  new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+/** Sleep `ms`, or until `signal` aborts. Its listener goes either way, so reconnects don't pile them up. */
+const pause = (ms: number, { signal, sleep }: Pick<WatchOptions, 'signal' | 'sleep'>) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return resolve();
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done);
+    sleep(ms).then(done, reject);
+  });
 
 /** One connection, until it closes: whether it opened, any `closed` reason, and a failure that closed it. */
 function connectOnce({ url, resync, apply, signal, warn }: WatchOptions) {
@@ -65,7 +75,10 @@ function connectOnce({ url, resync, apply, signal, warn }: WatchOptions) {
     const state: { opened: boolean; closed?: ClosedReason; failure?: unknown } = { opened: false };
     let queue = Promise.resolve();
     const enqueue = (work: () => Promise<void>) => {
-      queue = queue.then(work).catch((error: unknown) => {
+      queue = queue.then(() => {
+        // Messages already received when something failed: the reconnect's resync covers them, or the watch ends.
+        if (state.failure === undefined) return work();
+      }).catch((error: unknown) => {
         state.failure ??= error;
         socket.close();
       });
@@ -83,9 +96,14 @@ function connectOnce({ url, resync, apply, signal, warn }: WatchOptions) {
       if (event.type === 'closed') state.closed = event.reason;
       else enqueue(() => apply(event));
     });
-    socket.addEventListener('close', () => {
+    const settle = () => {
       signal.removeEventListener('abort', stop);
       void queue.then(() => resolve(state));
+    };
+    socket.addEventListener('close', settle);
+    // Node 22 sends only `error`, never `close`, for a connection that could not be opened.
+    socket.addEventListener('error', () => {
+      if (!state.opened) settle();
     });
   });
 }

@@ -65,8 +65,8 @@ describe('edit', () => {
       expect(result.code).toBe(4);
       const [conflict] = t.server.state.conflicts;
       expect(conflict).toMatchObject({ baseRevision: 1, status: 'open' });
-      expect(conflict!.text).toContain('mine');
-      expect(result.stdout).toContain(conflict!.url);
+      expect(conflict.text).toContain('mine');
+      expect(result.stdout).toContain(conflict.url);
     });
 
     it('can fix the Conflict here in the editor', async () => {
@@ -81,7 +81,7 @@ describe('edit', () => {
 
       expect(result.code).toBe(0);
       expect(t.server.state.template).toMatchObject({ revision: 3, text: 'one\ntheirs\nmine\n' });
-      expect(t.server.state.conflicts[0]!.status).toBe('resolved');
+      expect(t.server.state.conflicts[0].status).toBe('resolved');
     });
 
     it('can hand the Conflict to the agent this Machine uses', async () => {
@@ -92,7 +92,7 @@ describe('edit', () => {
 
       expect(result.code).toBe(4);
       const [conflict] = t.server.state.conflicts;
-      expect(t.launched).toMatchObject([{ agent: 'codex', args: [expect.stringContaining(conflict!.id)] }]);
+      expect(t.launched).toMatchObject([{ agent: 'codex', args: [expect.stringContaining(conflict.id)] }]);
     });
 
     it('launches Antigravity via agy --prompt-interactive on hand-off', async () => {
@@ -104,7 +104,7 @@ describe('edit', () => {
       expect(result.code).toBe(4);
       const [conflict] = t.server.state.conflicts;
       expect(t.launched).toMatchObject([
-        { agent: 'agy', args: ['--prompt-interactive', expect.stringContaining(conflict!.id)] },
+        { agent: 'agy', args: ['--prompt-interactive', expect.stringContaining(conflict.id)] },
       ]);
     });
   });
@@ -133,7 +133,7 @@ describe('edit', () => {
 
       expect(result.code).toBe(4);
       const [conflict] = t.server.state.conflicts;
-      expect(result.json()).toMatchObject({ ok: false, conflict: { id: conflict!.id, url: conflict!.url } });
+      expect(result.json()).toMatchObject({ ok: false, conflict: { id: conflict.id, url: conflict.url } });
     });
 
     it('needs --base', async () => {
@@ -205,7 +205,7 @@ describe('edit', () => {
       expect(result.code).toBe(1);
       expect(readFileSync(draft, 'utf8')).toBe('one\ntheirs\nmine\n');
       const [conflict] = t.server.state.conflicts;
-      expect(result.stderr).toContain(`agentsync conflict resolve ${conflict!.id} ${draft} --base ${conflict!.serverRevision}`);
+      expect(result.stderr).toContain(`agentsync conflict resolve ${conflict.id} ${draft} --base ${conflict.serverRevision}`);
     });
   });
 

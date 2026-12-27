@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -19,11 +19,28 @@ function folder(files: Record<string, string>, exec: string[] = []) {
 }
 
 describe('folderHash', () => {
-  it('equals git’s tree hash of the folder, exec bits and git’s sort order included', async () => {
-    const dir = folder({ 'SKILL.md': 'x', 'run.sh': '#!/bin/sh\n', 'ref/a.md': 'a', 'ref-b.md': 'b', 'ü.md': 'u' }, ['run.sh']);
+  it('equals git’s tree hash of the folder, symlinks and git’s sort order included', async () => {
+    const dir = folder({ 'SKILL.md': 'x', 'ref/a.md': 'a', 'ref-b.md': 'b', 'ü.md': 'u' });
+    symlinkSync('SKILL.md', join(dir, 'link.md'));
     git(dir, 'init', '-q');
     git(dir, 'add', '-A');
     expect(await folderHash(dir)).toBe(git(dir, 'write-tree'));
+  });
+
+  it('is the same with and without exec bits, which Windows does not keep', async () => {
+    const files = { 'SKILL.md': 'x', 'bin/run.sh': '#!/bin/sh\n' };
+    expect(await folderHash(folder(files, ['bin/run.sh']))).toBe(await folderHash(folder(files)));
+  });
+
+  it('still matches a Pin whose hash counted the exec bits', async () => {
+    const dir = folder({ 'SKILL.md': 'x', 'bin/run.sh': '#!/bin/sh\n' }, ['bin/run.sh']);
+    git(dir, 'init', '-q');
+    git(dir, 'add', '-A');
+    const older = git(dir, 'write-tree');
+    expect(await folderHash(dir)).not.toBe(older);
+    expect(await folderHash(dir, undefined, [older])).toBe(older);
+    writeFileSync(join(dir, 'SKILL.md'), 'edited');
+    expect(await folderHash(dir, undefined, [older])).not.toBe(older);
   });
 
   it('leaves out what `skills` never copies, and what running a skill’s scripts writes', async () => {

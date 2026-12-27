@@ -10,8 +10,8 @@ export async function nicknameCheck(): Promise<(name: string) => string | undefi
 }
 
 /** `name` trimmed, or a usage error (exit 2) saying what is wrong with it. */
-export async function checkedNickname(name: string, what = 'The Machine nickname'): Promise<string> {
+export async function checkedNickname(name: string): Promise<string> {
   const trimmed = name.trim();
-  if ((await nicknameCheck())(trimmed)) throw usage(`${what} must be 1 to 100 characters, not "${name}".`);
+  if ((await nicknameCheck())(trimmed)) throw usage(`The Machine nickname must be 1 to 100 characters, not "${name}".`);
   return trimmed;
 }

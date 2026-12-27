@@ -1,4 +1,4 @@
-import { isAbsolute, join, relative } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import type { Io } from './io.js';
 
 /** Turn `~/x` into an absolute path in the Machine's home directory. */
@@ -12,7 +12,8 @@ export function expandHome(path: string, io: Io): string {
 export function tildify(path: string, io: Io): string {
   const inside = relative(io.home, path);
   if (inside === '') return '~';
-  if (!inside.startsWith('..') && !isAbsolute(inside)) return `~/${inside.split('\\').join('/')}`;
+  // `..notes` is a fine file name; only a `..` segment leaves home.
+  if (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) return `~/${inside.split('\\').join('/')}`;
   return path;
 }
 

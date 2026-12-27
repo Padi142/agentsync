@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, syml
 import { join } from 'node:path';
 import { SPACE_LIMITS } from '@agentsync/contract';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { watchSpace, type WatchOptions } from '../src/spaces/watch.js';
 import { setup } from './harness.js';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -158,16 +159,9 @@ describe('the Write Token', () => {
     expect((await t.cli('space', 'put', id, t.path('b.txt'), 'docs/b.txt', '--token', token)).code).toBe(0);
     expect((await t.cli('space', 'update', id, '--title', 'New', '--token', token)).code).toBe(0);
 
-    const files: string[] = [];
-    const visit = (dir: string) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.isDirectory()) visit(join(dir, entry.name));
-        else files.push(join(dir, entry.name));
-      }
-    };
-    visit(t.home);
-    expect(files.some((file) => file.includes('.config/agentsync'))).toBe(true);
-    for (const file of files) expect(readFileSync(file, 'utf8')).not.toContain(token);
+    const files = tree(t.home);
+    expect(Object.keys(files).some((file) => file.includes('.config/agentsync'))).toBe(true);
+    for (const text of Object.values(files)) expect(text).not.toContain(token);
   });
 
   it("isn't needed on the registered Machine, nor sent to another server, and a wrong one is an auth failure", async () => {
@@ -285,6 +279,111 @@ describe('space pull --watch', () => {
 
     await t.cli('space', 'delete', id, '--token', token, '--yes');
     expect((await watching).code).toBe(0);
+  });
+});
+
+describe('watchSpace', () => {
+  /** Watch a Space nobody serves, or a fake socket, with options that do nothing unless given. */
+  const watch = (controller: AbortController, options: Partial<WatchOptions>) => watchSpace({
+    url: 'ws://agentsync.test/s/gone/ws',
+    resync: async () => {},
+    apply: async () => {},
+    signal: controller.signal,
+    sleep: async () => {},
+    warn: () => {},
+    ...options,
+  });
+
+  it('stops at once when aborted during the resync after a failed connection', async () => {
+    vi.stubGlobal('WebSocket', setup().server.WebSocket);
+    const controller = new AbortController();
+    const warnings: string[] = [];
+
+    const result = await watch(controller, {
+      resync: async () => controller.abort(),
+      sleep: () => new Promise(() => {}),
+      warn: (text) => warnings.push(text),
+    });
+
+    expect(result).toBeNull();
+    expect(warnings).toEqual([]);
+  });
+
+  it('goes on after a connection that fails with only an error event, as in Node 22', async () => {
+    vi.stubGlobal('WebSocket', class extends EventTarget {
+      constructor() {
+        super();
+        setTimeout(() => this.dispatchEvent(new Event('error')));
+      }
+      close() {}
+    });
+    const controller = new AbortController();
+    const sleeps: number[] = [];
+
+    await watch(controller, {
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        if (sleeps.length === 3) controller.abort();
+      },
+    });
+
+    expect(sleeps).toEqual([1000, 2000, 4000]);
+  });
+
+  it('leaves no abort listener behind after each reconnect', async () => {
+    vi.stubGlobal('WebSocket', setup().server.WebSocket);
+    const controller = new AbortController();
+    const listeners = new Set<unknown>();
+    const { signal } = controller;
+    const add = signal.addEventListener.bind(signal);
+    const remove = signal.removeEventListener.bind(signal);
+    signal.addEventListener = (type: string, listener: EventListenerOrEventListenerObject, options?: AddEventListenerOptions) => {
+      listeners.add(listener);
+      add(type, listener, options);
+    };
+    signal.removeEventListener = (type: string, listener: EventListenerOrEventListenerObject) => {
+      listeners.delete(listener);
+      remove(type, listener);
+    };
+    const left: number[] = [];
+
+    await watch(controller, {
+      resync: async () => {
+        left.push(listeners.size);
+        if (left.length === 4) controller.abort();
+      },
+    });
+
+    expect(left).toEqual([0, 0, 0, 0]);
+  });
+
+  it('applies nothing more once an event failed', async () => {
+    /** Opens, then delivers two events at once. */
+    vi.stubGlobal('WebSocket', class extends EventTarget {
+      constructor() {
+        super();
+        setTimeout(() => {
+          this.dispatchEvent(new Event('open'));
+          for (const path of ['a.txt', 'b.txt']) {
+            this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'fileDeleted', path }) }));
+          }
+        });
+      }
+      close() {
+        setTimeout(() => this.dispatchEvent(new Event('close')));
+      }
+    });
+    const applied: unknown[] = [];
+
+    const watching = watch(new AbortController(), {
+      apply: async (event) => {
+        applied.push(event);
+        throw new Error('disk full');
+      },
+    });
+
+    await expect(watching).rejects.toThrow('disk full');
+    expect(applied).toEqual([{ type: 'fileDeleted', path: 'a.txt' }]);
   });
 });
 

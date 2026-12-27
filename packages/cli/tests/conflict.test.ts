@@ -10,7 +10,7 @@ async function withConflict() {
   t.server.putTemplate('one\ntheirs\n');
   t.write('draft.md', 'one\nmine\n');
   await t.cli('edit', '--file', t.path('draft.md'), '--base', '1');
-  return { t, conflict: t.server.state.conflicts[0]! };
+  return { t, conflict: t.server.state.conflicts[0] };
 }
 
 describe('conflict', () => {
@@ -50,7 +50,7 @@ describe('conflict', () => {
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('markers');
-    expect(t.server.state.conflicts[0]!.status).toBe('open');
+    expect(t.server.state.conflicts[0].status).toBe('open');
   });
 
   it('warns about a lone ======= line but still resolves', async () => {
@@ -61,7 +61,7 @@ describe('conflict', () => {
 
     expect(result.code).toBe(0);
     expect(result.stderr).toContain('line 2');
-    expect(t.server.state.conflicts[0]!.status).toBe('resolved');
+    expect(t.server.state.conflicts[0].status).toBe('resolved');
   });
 
   it('exits 4 when the Template moved on after the Conflict was created', async () => {

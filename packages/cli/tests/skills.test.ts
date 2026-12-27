@@ -18,10 +18,20 @@ async function machineWithSkills() {
   return t;
 }
 
-const stateFile = (t: ReturnType<typeof setup>) => t.path('.config/agentsync/skills.json');
-const readState = (t: ReturnType<typeof setup>) => JSON.parse(readFileSync(stateFile(t), 'utf8'));
+const readState = (t: ReturnType<typeof setup>) => JSON.parse(readFileSync(t.path('.config/agentsync/skills.json'), 'utf8'));
 /** Forget AgentSync's records, as if the folders had been installed by hand with `npx skills add`. */
 const forgetRecords = (t: ReturnType<typeof setup>) => t.write('.config/agentsync/skills.json', JSON.stringify({ ...readState(t), managed: {} }));
+
+/** Rewrite skills.json as AgentSync left it before version 2, with `animate` recorded in `places`, and return it. */
+function downgradeState(t: ReturnType<typeof setup>, places = ['claude']) {
+  const legacy = readState(t);
+  delete legacy.version;
+  delete legacy.places;
+  legacy.managed.animate.places = places;
+  delete legacy.managed.animate.placeDirs;
+  t.write('.config/agentsync/skills.json', JSON.stringify(legacy));
+  return legacy;
+}
 
 const statuses = (result: { json: () => { skills: { name: string; status: string }[] } }) =>
   Object.fromEntries(result.json().skills.map((skill) => [skill.name, skill.status]));
@@ -204,6 +214,19 @@ describe('init and Skills', () => {
     expect(readState(t).managed).toHaveProperty('animate');
   });
 
+  it('saves the directories it verifies for a record from before version 2', async () => {
+    const t = await machineWithSkills();
+    t.registered([{ path: '~/.claude/CLAUDE.md', agent: 'claude' }]);
+    t.server.state.skills = [t.server.state.skills[0]!];
+    await t.cli('skills', 'sync');
+    downgradeState(t);
+
+    await t.cli('init', '--agent', 'claude');
+
+    expect(readState(t).version).toBe(2);
+    expect(readState(t).managed.animate.placeDirs).toEqual({ claude: realpathSync(t.path('.claude/skills')) });
+  });
+
   it('installs them with --skills', async () => {
     const t = await machineWithSkills();
 
@@ -379,6 +402,57 @@ describe('skills sync after something went wrong', () => {
     expect((await t.cli('skills', 'sync')).stderr).toContain('Another `agentsync skills sync` is running');
     t.write('.config/agentsync/skills.lock', '999999999');
     expect((await t.cli('skills', 'sync')).code).toBe(0);
+  });
+});
+
+describe('checking what `skills add` left on disk', () => {
+  it('verifies a first install by its hash even if `skills` wrote no lock entry', async () => {
+    const t = await machineWithSkills();
+    // A name that is also an inherited property must not pass for a recorded Skill.
+    const hash = await t.skills.publish('emil/skills', sha('1'), 'constructor', { 'SKILL.md': 'pinned' });
+    t.server.state.skills.push({ name: 'constructor', repo: 'emil/skills', commit: sha('1'), installedHash: hash, sources: ['emil/skills'] });
+    const run = t.skills.run;
+    t.skills.run = async (args, env) => {
+      const done = await run(args, env);
+      rmSync(t.path('.agents/.skill-lock.json'), { force: true });
+      return done;
+    };
+
+    const result = await t.cli('skills', 'sync', '--json');
+
+    expect(result.code).toBe(0);
+    expect(statuses(result)).toEqual({ animate: 'installed', constructor: 'installed', polish: 'installed' });
+    expect(readState(t).managed.animate.incomplete).toBeUndefined();
+  });
+
+  it('keeps its record of an old copy it cannot reach, and removes that copy once it can', async () => {
+    const t = await machineWithSkills();
+    t.server.state.skills = [t.server.state.skills[0]!];
+    t.write('shared-library/.keep', '');
+    t.write('profiles/b/settings.json', '{}');
+    symlinkSync(t.path('shared-library'), t.path('profiles/b/skills'));
+    t.registered([{ path: '~/profiles/b/CLAUDE.md', agent: 'claude' }]);
+    expect((await t.cli('skills', 'sync')).code).toBe(0);
+    const orphan = realpathSync(t.path('shared-library'));
+
+    // The alias goes away, another profile takes over, and the old library can't be read.
+    rmSync(t.path('profiles/b'), { recursive: true });
+    t.registered([{ path: '~/profiles/c/CLAUDE.md', agent: 'claude' }]);
+    const v2 = await t.skills.publish('emil/skills', sha('2'), 'animate', { 'SKILL.md': 'animate v2' });
+    t.server.state.skills = [{ ...t.server.state.skills[0]!, commit: sha('2'), installedHash: v2 }];
+    chmodSync(orphan, 0o000);
+    try {
+      const result = await t.cli('skills', 'sync', '--overwrite', '--json');
+      expect(result.code).toBe(1);
+      expect(statuses(result)).toEqual({ animate: 'failed' });
+      expect(Object.values(readState(t).managed.animate.placeDirs)).toContain(orphan);
+    } finally {
+      chmodSync(orphan, 0o755);
+    }
+
+    expect(statuses(await t.cli('skills', 'sync', '--json'))).toEqual({ animate: 'updated' });
+    expect(existsSync(t.path('shared-library/animate'))).toBe(false);
+    expect(readFileSync(t.path('profiles/c/skills/animate/SKILL.md'), 'utf8')).toBe('animate v2');
   });
 });
 
@@ -602,12 +676,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     // is still blocked/unmatched), then register TWO custom Claude homes (~/.claude_custom, ~/.claude_other)
     // and verify the legacy record still migrates uniquely to ~/.claude_custom.
     rmSync(t.path('.claude/skills/animate'), { recursive: true, force: true });
-    const legacy = readState(t);
-    delete legacy.version;
-    delete legacy.places;
-    legacy.managed.animate.places = ['claude'];
-    delete legacy.managed.animate.placeDirs;
-    t.write('.config/agentsync/skills.json', JSON.stringify(legacy));
+    downgradeState(t);
     const [machine] = t.server.state.machines.values();
     machine!.targets = [{ path: '~/.claude/CLAUDE.md', agent: 'claude' }];
     t.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('2'), installedHash: v2, sources: ['emil/skills'] }];
@@ -651,12 +720,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     t3.registered([{ path: '~/profiles/personal/CLAUDE.md', agent: 'claude' }]);
     t3.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('1'), installedHash: h3, sources: ['emil/skills'] }];
     await t3.cli('skills', 'sync');
-    const legacy3 = readState(t3);
-    delete legacy3.version;
-    delete legacy3.places;
-    legacy3.managed.animate.places = ['claude'];
-    delete legacy3.managed.animate.placeDirs;
-    t3.write('.config/agentsync/skills.json', JSON.stringify(legacy3));
+    downgradeState(t3);
     rmSync(t3.path('profiles/personal/skills/animate'), { recursive: true, force: true });
     t3.write('.claude/skills/animate/SKILL.md', 'animate v1');
     t3.server.state.skills = [];
@@ -672,12 +736,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     t4.registered([{ path: '~/profiles/personal/CLAUDE.md', agent: 'claude' }]);
     t4.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('1'), installedHash: h4, sources: ['emil/skills'] }];
     await t4.cli('skills', 'sync');
-    const legacy4 = readState(t4);
-    delete legacy4.version;
-    delete legacy4.places;
-    legacy4.managed.animate.places = ['claude'];
-    delete legacy4.managed.animate.placeDirs;
-    t4.write('.config/agentsync/skills.json', JSON.stringify(legacy4));
+    downgradeState(t4);
     t4.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('2'), installedHash: h4v2, sources: ['emil/skills'] }];
     chmodSync(t4.path('profiles/personal/skills/animate/SKILL.md'), 0o000);
     try {
@@ -701,12 +760,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     ]);
     t5.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('1'), installedHash: h5, sources: ['emil/skills'] }];
     await t5.cli('skills', 'sync');
-    const legacy5 = readState(t5);
-    delete legacy5.version;
-    delete legacy5.places;
-    legacy5.managed.animate.places = ['claude'];
-    delete legacy5.managed.animate.placeDirs;
-    t5.write('.config/agentsync/skills.json', JSON.stringify(legacy5));
+    downgradeState(t5);
     rmSync(t5.path('profiles/personal/skills/animate'), { recursive: true, force: true });
     t5.write('.claude/skills/animate/SKILL.md', 'my independent copy');
     t5.server.state.skills = [];
@@ -722,12 +776,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     t6.registered([{ path: '~/.codex/AGENTS.md', agent: 'codex' }]);
     t6.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('1'), installedHash: h6, sources: ['emil/skills'] }];
     await t6.cli('skills', 'sync');
-    const legacy6 = readState(t6);
-    delete legacy6.version;
-    delete legacy6.places;
-    legacy6.managed.animate.places = ['agents', 'claude'];
-    delete legacy6.managed.animate.placeDirs;
-    t6.write('.config/agentsync/skills.json', JSON.stringify(legacy6));
+    downgradeState(t6, ['agents', 'claude']);
     expect(statuses(await t6.cli('skills', 'sync', '--json'))).toEqual({ animate: 'unchanged' });
     expect(readState(t6).managed.animate.legacyClaude).toBe(true);
     t6.write('.claude/skills/animate/SKILL.md', 'my independent copy');
@@ -746,12 +795,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     await t7.cli('skills', 'sync');
     t7.write('.claude_work/settings.json', '{}');
     t7.write('.claude_work/skills/animate/SKILL.md', 'animate v1');
-    const legacy7 = readState(t7);
-    delete legacy7.version;
-    delete legacy7.places;
-    legacy7.managed.animate.places = ['claude'];
-    delete legacy7.managed.animate.placeDirs;
-    t7.write('.config/agentsync/skills.json', JSON.stringify(legacy7));
+    downgradeState(t7);
     t7.server.state.skills = [];
     expect(statuses(await t7.cli('skills', 'sync', '--json'))).toEqual({ animate: 'blocked' });
     expect(readState(t7).managed.animate.legacyClaude).toBe('ambiguous');
@@ -770,12 +814,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     t7b.write('.claude_work/skills/animate/SKILL.md', 'animate v1');
     t7b.write('.claude_broken/settings.json', '{}');
     t7b.write('.claude_broken/skills/animate/notes.txt', 'no skill md');
-    const legacy7b = readState(t7b);
-    delete legacy7b.version;
-    delete legacy7b.places;
-    legacy7b.managed.animate.places = ['claude'];
-    delete legacy7b.managed.animate.placeDirs;
-    t7b.write('.config/agentsync/skills.json', JSON.stringify(legacy7b));
+    downgradeState(t7b);
     t7b.server.state.skills = [];
     expect(statuses(await t7b.cli('skills', 'sync', '--json'))).toEqual({ animate: 'blocked' });
     expect(readState(t7b).managed.animate.legacyClaude).toBe('ambiguous');
@@ -793,12 +832,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     t8.registered([{ path: '~/profiles/personal/CLAUDE.md', agent: 'claude' }]);
     t8.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('1'), installedHash: h8v1, sources: ['emil/skills'] }];
     await t8.cli('skills', 'sync');
-    const legacy8 = readState(t8);
-    delete legacy8.version;
-    delete legacy8.places;
-    legacy8.managed.animate.places = ['claude'];
-    delete legacy8.managed.animate.placeDirs;
-    t8.write('.config/agentsync/skills.json', JSON.stringify(legacy8));
+    downgradeState(t8);
     t8.server.state.skills = [{ name: 'animate', repo: 'emil/skills', commit: sha('2'), installedHash: h8v2, sources: ['emil/skills'] }];
     const migratedAntigravity = await t8.cli('skills', 'sync', '--json');
     expect(migratedAntigravity.code).toBe(0);
@@ -814,12 +848,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     rmSync(t9.path('.claude/skills'), { recursive: true, force: true });
     t9.write('independent-lib/animate/SKILL.md', 'animate v1');
     symlinkSync(t9.path('independent-lib'), t9.path('.claude/skills'));
-    const legacy9 = readState(t9);
-    delete legacy9.version;
-    delete legacy9.places;
-    legacy9.managed.animate.places = ['claude'];
-    delete legacy9.managed.animate.placeDirs;
-    t9.write('.config/agentsync/skills.json', JSON.stringify(legacy9));
+    downgradeState(t9);
     t9.server.state.skills = [];
     const safeSymlinkDefault = await t9.cli('skills', 'sync', '--json');
     expect(safeSymlinkDefault.code).toBe(3);
@@ -835,12 +864,7 @@ describe('Antigravity and multiple Claude Code instances', () => {
     rmSync(t10.path('.claude/skills'), { recursive: true, force: true });
     t10.write('.agents/skills/animate/SKILL.md', 'animate v1');
     symlinkSync(t10.path('.agents/skills'), t10.path('.claude/skills'));
-    const legacy10 = readState(t10);
-    delete legacy10.version;
-    delete legacy10.places;
-    legacy10.managed.animate.places = ['claude'];
-    delete legacy10.managed.animate.placeDirs;
-    t10.write('.config/agentsync/skills.json', JSON.stringify(legacy10));
+    const legacy10 = downgradeState(t10);
     t10.server.state.skills = [];
     const safeDefaultToAgents = await t10.cli('skills', 'sync', '--json');
     expect(safeDefaultToAgents.code).toBe(3);
@@ -1000,16 +1024,13 @@ describe('Antigravity and multiple Claude Code instances', () => {
     expect(existsSync(t5.path('shared-library/animate'))).toBe(false);
     expect(readState(t5).managed.animate).toBeUndefined();
 
-    // An unchanged sync must NOT backfill placeDirs from an empty, repointed alias on a record lacking placeDirs,
-    // and updating via a new profile after deleting the last alias cleans up the orphaned canonical copy.
+    // An unchanged sync must NOT backfill placeDirs from an empty, repointed alias on a record lacking placeDirs.
     const t6 = setup();
     const s6v1 = await t6.skills.publish('emil/skills', sha('1'), 'animate', { 'SKILL.md': 'animate v1' });
     const s6v2 = await t6.skills.publish('emil/skills', sha('2'), 'animate', { 'SKILL.md': 'animate v2' });
-    t6.write('shared-library/.keep', '');
     t6.write('empty-library/.keep', '');
     t6.write('profiles/a/settings.json', '{}');
     t6.write('profiles/b/settings.json', '{}');
-    t6.write('profiles/c/settings.json', '{}');
     t6.registered([
       { path: '~/profiles/a/CLAUDE.md', agent: 'claude' },
       { path: '~/profiles/b/CLAUDE.md', agent: 'claude' },
@@ -1052,7 +1073,6 @@ describe('Antigravity and multiple Claude Code instances', () => {
     // copy to another owned copy keeps ownership on unchanged sync (S36).
     const t8 = setup();
     const s8v1 = await t8.skills.publish('emil/skills', sha('1'), 'animate', { 'SKILL.md': 'animate v1' });
-    const s8v2 = await t8.skills.publish('emil/skills', sha('2'), 'animate', { 'SKILL.md': 'animate v2' });
     t8.write('profiles/a/settings.json', '{}');
     t8.write('profiles/b/settings.json', '{}');
     t8.registered([
