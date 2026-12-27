@@ -7,6 +7,8 @@ import type { ConnectionSecret } from './secret';
 const CONNECT_TIMEOUT_MS = 20_000;
 /** Some tools work for a while (a search, a build); an agent's own HTTP client rarely waits longer than this. */
 const CALL_TIMEOUT_MS = 90_000;
+/** Well under the lease that `TokenStore.claimRefresh` takes, so nobody else refreshes while this request is out. */
+const REFRESH_TIMEOUT_MS = 20_000;
 
 /** The MCP server wants the user to sign in. `authorizeUrl` is where, if the server offers OAuth sign-in. */
 export class SignInNeeded extends Error {
@@ -41,6 +43,8 @@ function oauthProvider(server: McpServer) {
   const { secret } = server;
   const provider: OAuthClientProvider & { authorizeUrl: string | null } = {
     authorizeUrl: null,
+    // The SDK would log what the sign-in server says went wrong, which can quote a token.
+    sdkLogger: {},
     redirectUrl: server.redirectUrl,
     clientMetadata: {
       client_name: 'AgentSync',
@@ -84,7 +88,7 @@ const refreshingFetch = (store: TokenStore): typeof fetch => async (input, init)
   if (tokens) return Response.json(tokens);
   let refreshed = false;
   try {
-    const response = await fetch(input, init);
+    const response = await fetch(input, { ...init, signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS) });
     refreshed = response.ok;
     return response;
   } finally {
@@ -125,26 +129,18 @@ async function withClient<T>(server: McpServer, work: (client: Client) => Promis
   }
 }
 
-/**
- * The server's tools. Those in `known` keep their access, unless one that said it only reads no longer does. A new
- * one starts `on` if it says it only reads, and otherwise asks.
- */
-export function readTools(server: McpServer, known: readonly StoredTool[]): Promise<StoredTool[]> {
-  const before = new Map(known.map((tool) => [tool.name, tool]));
+/** A tool as its server describes it. */
+export type ServerTool = Omit<StoredTool, 'access'>;
+
+export function readTools(server: McpServer): Promise<ServerTool[]> {
   return withClient(server, async (client) => {
     const { tools } = await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS });
-    return tools.map((tool) => {
-      const readOnly = tool.annotations?.readOnlyHint === true;
-      const old = before.get(tool.name);
-      const keeps = old && !(old.access === 'on' && old.readOnly && !readOnly);
-      return {
-        name: tool.name,
-        description: tool.description ?? tool.title ?? '',
-        inputSchema: tool.inputSchema,
-        readOnly,
-        access: keeps ? old.access : readOnly ? 'on' : 'ask',
-      };
-    });
+    return tools.map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? tool.title ?? '',
+      inputSchema: tool.inputSchema,
+      readOnly: tool.annotations?.readOnlyHint === true,
+    }));
   });
 }
 

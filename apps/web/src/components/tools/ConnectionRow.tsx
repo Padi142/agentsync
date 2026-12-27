@@ -27,10 +27,10 @@ export function ConnectionRow({ connection, keys }: { connection: Connection; ke
     }
     await router.invalidate();
   });
-  // Every tool's access is sent, so quick changes in a row can't undo each other.
-  const setAccess = (accessOf: (tool: Connection['tools'][number]) => ToolAccess) => {
-    const next = tools.map((tool) => ({ ...tool, access: accessOf(tool) }));
-    run(() => rpc.connections.update({ connectionId: id, access: Object.fromEntries(next.map((tool) => [tool.name, tool.access])) }), { tools: next });
+  // Only the changed tools are sent, so a page left open elsewhere can't undo newer choices.
+  const setAccess = (some: Connection['tools'], accessOf: (tool: Connection['tools'][number]) => ToolAccess) => {
+    const access = Object.fromEntries(some.map((tool) => [tool.name, accessOf(tool)]));
+    run(() => rpc.connections.update({ connectionId: id, access }), { tools: tools.map((tool) => (some.includes(tool) ? { ...tool, access: accessOf(tool) } : tool)) });
   };
   const toggleKey = (key: string) => {
     const next = keyIds.includes(key) ? keyIds.filter((other) => other !== key) : [...keyIds, key];
@@ -79,8 +79,8 @@ export function ConnectionRow({ connection, keys }: { connection: Connection; ke
             <fieldset>
               <legend>Tools</legend>
               <div className="tl-bulk">
-                <button type="button" className="button secondary small" title="Allow tools that only read, ask for the rest" onClick={() => setAccess((tool) => (tool.readOnly ? 'on' : 'ask'))}>Allow read-only</button>
-                <button type="button" className="button secondary small" onClick={() => setAccess(() => 'off')}>Turn all off</button>
+                <button type="button" className="button secondary small" title="Allow tools that only read, ask for the rest" onClick={() => setAccess(tools, (tool) => (tool.readOnly ? 'on' : 'ask'))}>Allow read-only</button>
+                <button type="button" className="button secondary small" onClick={() => setAccess(tools, () => 'off')}>Turn all off</button>
               </div>
               {tools.map((tool) => (
                 <div key={tool.name} className="tl-tool" title={tool.description}>
@@ -89,7 +89,7 @@ export function ConnectionRow({ connection, keys }: { connection: Connection; ke
                     {tool.readOnly ? null : <span className="tl-writes"> can make changes</span>}
                   </span>
                   <select className="select small" aria-label={tool.name} value={tool.access}
-                    onChange={({ target }) => setAccess((other) => (other.name === tool.name ? target.value as ToolAccess : other.access))}>
+                    onChange={({ target }) => setAccess([tool], () => target.value as ToolAccess)}>
                     {ACCESS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </div>

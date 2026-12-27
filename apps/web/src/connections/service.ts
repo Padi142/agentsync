@@ -7,7 +7,7 @@ import { getAppOrigin } from '../auth';
 import { createDb } from '../db';
 import { agentKey, connection, connectionKey, type StoredTool } from '../db/schema';
 import type { Env } from '../env';
-import { callTool, finishSignIn, readTools, SignInNeeded, type McpServer, type TokenStore } from './mcp';
+import { callTool, finishSignIn, readTools, SignInNeeded, type McpServer, type ServerTool, type TokenStore } from './mcp';
 import { openSecret, sealSecret, type ConnectionSecret } from './secret';
 
 type ConnectionRow = typeof connection.$inferSelect;
@@ -18,9 +18,9 @@ export interface ToolTarget {
   tool: StoredTool;
 }
 
-/** How long one request may take to refresh OAuth tokens before another tries. */
-const REFRESH_MS = 15_000;
-const REFRESH_POLL_MS = 500;
+/** How long one request keeps others from refreshing the same OAuth tokens. The refresh itself gives up well before. */
+const REFRESH_LEASE_MS = 30_000;
+const REFRESH_POLL_MS = 1000;
 /** `GET /api/tools` cuts descriptions here: some servers write pages for each tool. */
 const SHORT_DESCRIPTION = 200;
 
@@ -53,6 +53,19 @@ const keyHeader = (name: string, value: string) =>
 
 const shorten = (text: string) => (text.length > SHORT_DESCRIPTION ? `${text.slice(0, SHORT_DESCRIPTION).trimEnd()}…` : text);
 
+/**
+ * What the server offers now, with the access each tool has in `current`. A tool loses `on` if it said it only reads
+ * and no longer does. A new one starts `on` if it says it only reads, and otherwise asks.
+ */
+function withAccess(tools: ServerTool[], current: readonly StoredTool[]): StoredTool[] {
+  const before = new Map(current.map((tool) => [tool.name, tool]));
+  return tools.map((tool) => {
+    const old = before.get(tool.name);
+    const keeps = old && !(old.access === 'on' && old.readOnly && !tool.readOnly);
+    return { ...tool, access: keeps ? old.access : tool.readOnly ? 'on' : 'ask' };
+  });
+}
+
 /** A Connection's tools for its agents, without those that are off. */
 const offered = (tools: StoredTool[]): ToolDetail[] =>
   tools.filter((tool) => tool.access !== 'off').map(({ access, ...tool }) => ({ ...tool, needsApproval: access === 'ask' }));
@@ -71,41 +84,77 @@ export function connectionsService(env: Env) {
     db.select().from(connection).where(and(eq(connection.id, id), eq(connection.userId, userId))).get();
   const keyIds = async (id: string) =>
     (await db.select({ keyId: connectionKey.keyId }).from(connectionKey).where(eq(connectionKey.connectionId, id)).all()).map((row) => row.keyId);
-  const change = (id: string, changes: Partial<Pick<ConnectionRow, 'status' | 'tools' | 'secret' | 'refreshingUntil'>>) =>
-    db.update(connection).set(changes).where(eq(connection.id, id)).run();
+
+  /**
+   * Save `changes`, and the tools `next` makes of those stored now. Reading a server's tools takes seconds, and the
+   * owner may turn one off meanwhile, so this tries again rather than write over a change it hasn't seen.
+   */
+  const saveTools = async (id: string, next: (current: StoredTool[]) => StoredTool[], changes: Partial<Pick<ConnectionRow, 'status' | 'secret'>> = {}) => {
+    for (let tries = 0; tries < 10; tries++) {
+      const row = await db.select({ tools: connection.tools }).from(connection).where(eq(connection.id, id)).get();
+      if (!row) return null;
+      const saved = await db.update(connection).set({ ...changes, tools: next(row.tools) })
+        .where(and(eq(connection.id, id), eq(connection.tools, row.tools))).returning().get();
+      if (saved) return saved;
+    }
+    throw new Error('The tools kept changing while they were saved.');
+  };
 
   /** The MCP server of a stored Connection. Refreshed tokens are saved as they arrive. */
   const serverOf = async ({ id, url, header, secret: sealed }: ConnectionRow): Promise<McpServer> => {
     const secret = await openSecret(env, id, sealed);
+    /** The lease this request holds. Its value tells it from a later one. */
+    let lease: Date | null = null;
+    /** The SDK is about to save tokens that came from the store. */
+    let alreadySaved = false;
+    const held = () => and(eq(connection.id, id), lease ? eq(connection.refreshingUntil, lease) : undefined);
     const store: TokenStore = {
       async claimRefresh(refreshToken) {
-        for (const deadline = Date.now() + 2 * REFRESH_MS; Date.now() < deadline;) {
-          const claimed = await db.update(connection).set({ refreshingUntil: new Date(Date.now() + REFRESH_MS) })
+        for (const deadline = Date.now() + REFRESH_LEASE_MS + 2 * REFRESH_POLL_MS; Date.now() < deadline;) {
+          const until = new Date(Date.now() + REFRESH_LEASE_MS);
+          const claimed = await db.update(connection).set({ refreshingUntil: until })
             .where(and(eq(connection.id, id), or(isNull(connection.refreshingUntil), lt(connection.refreshingUntil, new Date()))))
             .returning({ secret: connection.secret }).get();
           if (claimed) {
+            lease = until;
             const { tokens } = await openSecret(env, id, claimed.secret);
             if (!tokens || tokens.refresh_token === refreshToken) return null;
             await store.releaseRefresh();
+            alreadySaved = true;
             return tokens;
           }
           await new Promise((resolve) => { setTimeout(resolve, REFRESH_POLL_MS); });
         }
         throw new Error('another request is still renewing the sign-in');
       },
-      save: async () => { await change(id, { secret: await sealSecret(env, id, secret), refreshingUntil: null }); },
-      releaseRefresh: async () => { await change(id, { refreshingUntil: null }); },
+      // Tokens from a refresh are saved only while its lease holds: a new sign-in ends it, and has newer ones.
+      async save() {
+        if (alreadySaved) {
+          alreadySaved = false;
+          return;
+        }
+        await db.update(connection).set({ secret: await sealSecret(env, id, secret), refreshingUntil: null }).where(held()).run();
+        lease = null;
+      },
+      async releaseRefresh() {
+        if (lease) await db.update(connection).set({ refreshingUntil: null }).where(held()).run();
+        lease = null;
+      },
     };
     return { url, secret, redirectUrl, usesKey: header !== null, store };
   };
 
-  /** Read the tools, or find out where to sign in. Fails with `CONNECT_FAILED` if neither works. */
-  const probe = async (server: McpServer, known: readonly StoredTool[]) => {
+  /** Read the tools, or find out where to sign in (`tools` is then `null`). Fails with `CONNECT_FAILED` if neither works. */
+  const probe = async (server: McpServer) => {
     try {
-      return { status: 'ready' as const, tools: await readTools(server, known), authorizeUrl: null };
+      return { status: 'ready' as const, tools: await readTools(server), authorizeUrl: null };
     } catch (error) {
       if (error instanceof SignInNeeded && error.authorizeUrl) {
-        return { status: 'signed_out' as const, tools: [...known], authorizeUrl: error.authorizeUrl };
+        return { status: 'signed_out' as const, tools: null, authorizeUrl: error.authorizeUrl };
+      }
+      // The SDK has no error class of its own for this. GitHub's server is one example.
+      if (error instanceof Error && error.message.includes('dynamic client registration')) {
+        throw new ConnectError('CONNECT_FAILED', 'This server only works with an API key. Add one under "Use an API key".');
       }
       throw new ConnectError('CONNECT_FAILED', refused(error) ? 'The server refused the key.' : `Could not connect: ${reason(error)}.`);
     }
@@ -153,10 +202,10 @@ export function connectionsService(env: Env) {
       if (existing.length >= CONNECTION_LIMIT) throw new ConnectError('CONNECTION_LIMIT', `You have ${CONNECTION_LIMIT} Connections, the most an account can have.`);
 
       const secret: ConnectionSecret = input.header ? { header: keyHeader(input.header.name, input.header.value) } : {};
-      const { authorizeUrl, ...state } = await probe({ url: input.url, secret, redirectUrl, usesKey: !!input.header }, []);
+      const { authorizeUrl, status, tools } = await probe({ url: input.url, secret, redirectUrl, usesKey: !!input.header });
       const id = crypto.randomUUID();
       const row: ConnectionRow = {
-        id, userId, name: input.name, url: input.url, ...state, header: input.header?.name ?? null,
+        id, userId, name: input.name, url: input.url, status, tools: withAccess(tools ?? [], []), header: input.header?.name ?? null,
         secret: await sealSecret(env, id, secret), refreshingUntil: null, createdAt: new Date(),
       };
       const inserted = await db.insert(connection).values(row).onConflictDoNothing().run();
@@ -170,21 +219,20 @@ export function connectionsService(env: Env) {
       const server = await serverOf(row);
       const newKey = row.header !== null && key !== undefined;
       if (newKey) server.secret.header = keyHeader(row.header!, key);
-      const { authorizeUrl, ...state } = await probe(server, row.tools);
+      const { authorizeUrl, status, tools } = await probe(server);
       // Otherwise the secret stays as it is stored: a call may have refreshed its tokens meanwhile.
       const secret = newKey || authorizeUrl ? { secret: await sealSecret(env, id, server.secret) } : {};
-      await change(id, { ...state, ...secret });
-      return { connection: publicConnection({ ...row, ...state }, await keyIds(id)), authorizeUrl };
+      const saved = await saveTools(id, (current) => (tools ? withAccess(tools, current) : current), { status, ...secret });
+      return saved && { connection: publicConnection(saved, await keyIds(id)), authorizeUrl };
     },
 
     async update(userId: string, id: string, input: { access?: Record<string, ToolAccess>; keyIds?: string[] }): Promise<Connection | null> {
-      const row = await owned(userId, id);
-      if (!row) return null;
-      if (input.access) {
+      let row = await owned(userId, id) ?? null;
+      if (row && input.access) {
         const access = new Map(Object.entries(input.access));
-        row.tools = row.tools.map((tool) => ({ ...tool, access: access.get(tool.name) ?? tool.access }));
-        await change(id, { tools: row.tools });
+        row = await saveTools(id, (current) => current.map((tool) => ({ ...tool, access: access.get(tool.name) ?? tool.access })));
       }
+      if (!row) return null;
       if (input.keyIds) {
         // Only the user's own keys: another account's id is dropped.
         const keys = input.keyIds.length
@@ -212,9 +260,9 @@ export function connectionsService(env: Env) {
         if (server.secret.state !== state) continue;
         await finishSignIn(server, query);
         await server.store?.save();
-        const { authorizeUrl: _, ...result } = await probe(server, row.tools);
-        await change(row.id, result);
-        return result.status === 'ready';
+        const { status, tools } = await probe(server);
+        await saveTools(row.id, (current) => (tools ? withAccess(tools, current) : current), { status });
+        return status === 'ready';
       }
       return false;
     },

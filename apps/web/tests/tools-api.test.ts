@@ -23,6 +23,8 @@ const MCP_URL = 'https://mcp.example.com/mcp';
 const SECRET = 'Bearer upstream-secret';
 /** The tools the fake MCP server was asked to run. */
 const calls: string[] = [];
+/** Runs while the fake server lists its tools, to stage a race with that. */
+let whileListing: (() => Promise<unknown>) | undefined;
 
 /** A stateless MCP server that wants `SECRET`, with one tool that only reads and one that doesn't. */
 async function fakeMcp(request: Request) {
@@ -33,7 +35,7 @@ async function fakeMcp(request: Request) {
   const answer = (result: unknown) => Response.json({ jsonrpc: '2.0', id, result });
   switch (method) {
     case 'initialize': return answer({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mail', version: '1' } });
-    case 'tools/list': return answer({ tools: [
+    case 'tools/list': await whileListing?.(); return answer({ tools: [
       { name: 'search', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
       { name: 'send', inputSchema: { type: 'object' } },
     ] });
@@ -51,6 +53,7 @@ afterAll(async () => { await mf?.dispose(); });
 beforeEach(async () => {
   await resetDb(env);
   calls.length = 0;
+  whileListing = undefined;
   const realFetch = globalThis.fetch;
   vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
     const request = new Request(input, init);
@@ -86,8 +89,11 @@ describe('what an Agent Key can reach', () => {
     expect(calls).toEqual(['search']);
 
     await alice.connections.update({ connectionId: connection.id, access: { search: 'off', send: 'on' } });
-    // Reading the tools again keeps the owner's choices.
+    // Reading the tools again keeps the owner's choices, even one made meanwhile.
+    await alice.connections.update({ connectionId: connection.id, access: { search: 'on' } });
+    whileListing = () => alice.connections.update({ connectionId: connection.id, access: { search: 'off' } });
     await alice.connections.refresh({ connectionId: connection.id });
+    whileListing = undefined;
     expect((await request(key, TOOL_ROUTES.tool('mail', 'send'), {})).status).toBe(200);
     expect(await errorCode(await request(key, TOOL_ROUTES.tool('mail', 'search'), {}))).toBe('NOT_ALLOWED');
 
@@ -123,16 +129,17 @@ describe('a call that needs approval', () => {
 
   it('runs once, when its owner approves it, however often the agent sends it', async () => {
     const { alice, send, look } = await setUp();
-    const { id, status } = await send();
+    const [{ id, status }, again] = await Promise.all([send(), send()]);
     expect(status).toBe('waiting');
-    expect((await send()).id).toBe(id);
+    expect(again.id).toBe(id);
     expect((await alice.toolCalls.list()).waiting).toMatchObject([{ id, agent: 'Dot', connection: 'mail', tool: 'send', args: '{"to":"bob"}' }]);
     await expect(browser('bob').toolCalls.decide({ callId: id, approve: true })).rejects.toMatchObject({ code: 'NOT_WAITING' });
     expect(calls).toEqual([]);
 
     const decisions = await Promise.allSettled([1, 2].map(() => alice.toolCalls.decide({ callId: id, approve: true })));
     expect(decisions.filter((decision) => decision.status === 'fulfilled')).toHaveLength(1);
-    // Told "approved", the agent sends it again instead of asking how it went.
+    // Told "approved", the agent sends it again instead of asking how it went, perhaps only days later.
+    await env.DB.prepare('UPDATE tool_call SET expires_at = 1 WHERE id = ?').bind(id).run();
     expect(await send()).toMatchObject({ id, status: 'done', content: [{ text: 'ran send' }] });
     expect(calls).toEqual(['send']);
     // Having seen the result, it means a new call.

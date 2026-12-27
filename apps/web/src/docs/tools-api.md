@@ -1,6 +1,6 @@
 # Tools over HTTP
 
-An agent that can't use MCP itself can still call MCP tools through AgentSync. You add MCP servers as **Connections** on the Tools page and choose which Agent Keys may use each one. The agent calls their tools with plain HTTP and never sees the credentials behind them.
+An agent that can't use MCP itself can still call MCP tools through AgentSync. You add MCP servers as **Connections** on the Tools page and choose which Agent Keys may use each one. The agent calls their tools with plain HTTP and never sees the credentials behind them. Servers that offer a sign-in, such as Linear's or Notion's, open it when you add them. A few, such as GitHub's, need an API key instead.
 
 Each tool is **Allowed**, **Ask me** or **Off**. Tools that say they only read start as Allowed. All others start as Ask me: every call waits until you approve it on the Tools page, which also keeps a log of all calls for 30 days.
 

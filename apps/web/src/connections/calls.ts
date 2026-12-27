@@ -6,7 +6,7 @@ import type { authenticateAgentKey } from '../db/agent-keys';
 import { toolCall } from '../db/schema';
 import type { Env } from '../env';
 import { resultText } from '../tool-result';
-import { connectionsService, ToolError } from './service';
+import { connectionsService, ToolError, type ToolTarget } from './service';
 
 type CallRow = typeof toolCall.$inferSelect;
 type Agent = NonNullable<Awaited<ReturnType<typeof authenticateAgentKey>>>;
@@ -82,16 +82,35 @@ export function toolCallsService(env: Env) {
     }
   };
 
-  const add = async (agent: Agent, target: Awaited<ReturnType<typeof connections.target>>, args: string, waits: boolean) => {
+  const newRow = (agent: Agent, target: ToolTarget, args: string, waits: boolean): CallRow => {
     const now = new Date();
-    const row: CallRow = {
+    return {
       id: crypto.randomUUID(), userId: agent.userId, keyId: agent.keyId, agent: agent.name,
       connectionId: target.row.id, connection: target.row.name, tool: target.tool.name,
       args: waits ? args : args.slice(0, LOG_CHARS), status: waits ? 'waiting' : 'running', result: null, note: null, collected: !waits,
       createdAt: now, updatedAt: now, expiresAt: waits ? new Date(now.getTime() + TOOL_LIMITS.waitingHours * HOUR_MS) : null,
     };
-    await db.insert(toolCall).values(row).run();
-    return row;
+  };
+
+  const waitingNow = (now: Date) => and(eq(toolCall.status, 'waiting'), gt(toolCall.expiresAt, now));
+
+  /** The same call, still waiting or ended without its agent seeing how. */
+  const sameCall = (row: CallRow) => and(
+    eq(toolCall.keyId, row.keyId), eq(toolCall.connectionId, row.connectionId), eq(toolCall.tool, row.tool), eq(toolCall.args, row.args),
+    eq(toolCall.collected, false), or(ne(toolCall.status, 'waiting'), gt(toolCall.expiresAt, row.createdAt)),
+  );
+
+  /** Adds a waiting call unless there is the same one or the key has too many. One statement, so racing requests can't both add it. */
+  const addWaiting = async (row: CallRow) => {
+    const same = db.select({ one: sql`1` }).from(toolCall).where(sameCall(row));
+    const waiting = db.select({ count: count() }).from(toolCall).where(and(eq(toolCall.keyId, row.keyId), waitingNow(row.createdAt)));
+    const { createdAt, updatedAt, expiresAt } = row;
+    const result = await db.run(sql`
+      INSERT INTO tool_call (id, user_id, key_id, agent, connection_id, connection, tool, args, status, collected, created_at, updated_at, expires_at)
+      SELECT ${row.id}, ${row.userId}, ${row.keyId}, ${row.agent}, ${row.connectionId}, ${row.connection}, ${row.tool}, ${row.args}, 'waiting', 0,
+        ${createdAt.getTime()}, ${updatedAt.getTime()}, ${expiresAt!.getTime()}
+      WHERE NOT EXISTS ${same} AND ${waiting} < ${TOOL_LIMITS.waiting}`);
+    return result.meta.changes === 1;
   };
 
   return {
@@ -99,26 +118,23 @@ export function toolCallsService(env: Env) {
     async call(agent: Agent, connectionName: string, toolName: string, args: Record<string, unknown>): Promise<ToolCall> {
       const target = await connections.target(agent.keyId, connectionName, toolName);
       const json = JSON.stringify(args);
-      const open = and(eq(toolCall.keyId, agent.keyId), gt(toolCall.expiresAt, new Date()));
+      const waits = target.tool.access === 'ask';
+      const asked = newRow(agent, target, json, true);
+      if (waits && await addWaiting(asked)) return answer(asked);
+
       // Agents often send a call again once the owner says they approved it. That must not start a second one.
-      const same = await db.select().from(toolCall).where(and(
-        open, eq(toolCall.collected, false), eq(toolCall.connectionId, target.row.id), eq(toolCall.tool, toolName), eq(toolCall.args, json),
-      )).get();
+      const same = await db.select().from(toolCall).where(sameCall(asked)).get();
       if (same) {
         // The owner turned approval off for this tool instead of approving the call.
-        if (target.tool.access === 'on' && same.status === 'waiting') await this.decide(agent.userId, same.id, true);
+        if (!waits && same.status === 'waiting') await this.decide(agent.userId, same.id, true);
         return this.get(agent.keyId, same.id, 0);
       }
-
-      if (target.tool.access !== 'ask') {
-        const { id } = await add(agent, target, json, false);
-        return { id, status: 'done', ...await run(id, false, () => connections.execute(target, args)) };
-      }
-      const waiting = await db.select({ count: count() }).from(toolCall).where(and(open, eq(toolCall.status, 'waiting'))).get();
-      if (waiting && waiting.count >= TOOL_LIMITS.waiting) {
+      if (waits) {
         throw new ToolError('TOO_MANY_WAITING', `${TOOL_LIMITS.waiting} of your calls already wait for the account owner at ${origin}/tools. Ask them to decide on those first.`);
       }
-      return answer(await add(agent, target, json, true));
+      const row = newRow(agent, target, json, false);
+      await db.insert(toolCall).values(row).run();
+      return { id: row.id, status: 'done', ...await run(row.id, false, () => connections.execute(target, args)) };
     },
 
     /** One of the agent's calls. While it is open, hold the answer for up to `waitMs`. */
@@ -140,7 +156,7 @@ export function toolCallsService(env: Env) {
       const now = new Date();
       const [waiting, recent] = await Promise.all([
         db.select({ ...fields, args }).from(toolCall)
-          .where(and(eq(toolCall.userId, userId), eq(toolCall.status, 'waiting'), gt(toolCall.expiresAt, now))).orderBy(asc(toolCall.createdAt)).all(),
+          .where(and(eq(toolCall.userId, userId), waitingNow(now))).orderBy(asc(toolCall.createdAt)).all(),
         db.select({ ...fields, args: sql<string>`substr(${args}, 1, ${LOG_CHARS})` }).from(toolCall)
           .where(and(eq(toolCall.userId, userId), or(ne(toolCall.status, 'waiting'), lt(toolCall.expiresAt, now)))).orderBy(desc(toolCall.createdAt)).limit(RECENT).all(),
       ]);
@@ -154,7 +170,7 @@ export function toolCallsService(env: Env) {
       const now = new Date();
       // Only one of two racing decisions finds it waiting.
       const row = await db.update(toolCall).set({ status: approve ? 'running' : 'rejected', updatedAt: now })
-        .where(and(eq(toolCall.id, id), eq(toolCall.userId, userId), eq(toolCall.status, 'waiting'), gt(toolCall.expiresAt, now)))
+        .where(and(eq(toolCall.id, id), eq(toolCall.userId, userId), waitingNow(now)))
         .returning().get();
       if (!row) return false;
       if (approve) {
