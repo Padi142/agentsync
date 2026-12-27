@@ -2,7 +2,7 @@ import type { DesiredSkill, Target } from '@agentsync/contract';
 import { agentInstances } from '../agents.js';
 import type { Io } from '../io.js';
 import type { Folder } from './scan.js';
-import { canonicalPlace, canonicalSkillsDir, claudePlace, ownedDirs, recordOf, skillDir, type ManagedSkill, type Place } from './state.js';
+import { canonicalPath, canonicalPlace, claudePlace, ownedDirs, recordOf, skillDir, uniquePlaces, type ManagedSkill, type Place } from './state.js';
 
 /**
  * What `skills sync` does with one name:
@@ -36,28 +36,21 @@ const absent: Folder = { present: [], skill: false, hash: null, lockSource: null
  * and Codex, pi and OpenCode share `~/.agents/skills`.
  */
 export function requiredPlaces(targets: readonly Target[], io: Io): Place[] {
-  const seen = new Set<string>();
-  const places: Place[] = [];
-  for (const { agent, homeDir } of agentInstances(targets, io)) {
-    const place: Place =
-      agent.id === 'claude' ? claudePlace(homeDir, io) : canonicalPlace(agent.id === 'antigravity' ? 'antigravity' : 'agents', io);
-    const key = canonicalSkillsDir(skillDir(io, place));
-    if (seen.has(key)) continue;
-    seen.add(key);
-    places.push(place);
-  }
-  return places;
+  return uniquePlaces(
+    agentInstances(targets, io).map(({ agent, homeDir }) =>
+      agent.id === 'claude' ? claudePlace(homeDir, io) : canonicalPlace(agent.id === 'antigravity' ? 'antigravity' : 'agents', io)),
+    io,
+  );
 }
 
 /** Whether `record` owns `place`, matching the canonical skills directory recorded when ownership was established. */
-export const ownedPlace = (record: ManagedSkill, place: Place, io?: Io): boolean => {
+export const ownedPlace = (record: ManagedSkill, place: Place, io: Io): boolean => {
   if (place === 'claude' && record.legacyClaude) return false;
-  if (!io) return record.places.includes(place);
-  return ownedDirs(record, io).has(canonicalSkillsDir(skillDir(io, place)));
+  return ownedDirs(record, io).has(canonicalPath(skillDir(io, place)));
 };
 
 /** Someone else's: a folder in a directory AgentSync never wrote to, an unverified legacy `'claude'` copy, or a lock entry from another source. */
-export const foreign = (folder: Folder, record: ManagedSkill, io?: Io) =>
+export const foreign = (folder: Folder, record: ManagedSkill, io: Io) =>
   folder.present.some((place) => !ownedPlace(record, place, io)) ||
   folder.lockOther ||
   (folder.lockSource !== null && !record.sources.includes(folder.lockSource));
@@ -66,13 +59,13 @@ export const foreign = (folder: Folder, record: ManagedSkill, io?: Io) =>
  * True when an interrupted update (`record.incomplete`) left copies split across the old and new Pins
  * (or an already-verified orphan partially removed), and every other copy still matches a verified Pin.
  */
-export function isIncompleteUntouched(folder: Folder, record: ManagedSkill, io?: Io): boolean {
+export function isIncompleteUntouched(folder: Folder, record: ManagedSkill, io: Io): boolean {
   if (!record.incomplete || !folder.present.length) return false;
   const expected = new Set([record.installedHash, ...(record.previousHashes ?? [])]);
   const orphans = new Set(record.orphanDirs ?? []);
   return folder.present.every((place) => {
     const hash = folder.placeHashes?.get(place);
-    if (hash === undefined && io && orphans.has(canonicalSkillsDir(skillDir(io, place)))) return true;
+    if (hash === undefined && orphans.has(canonicalPath(skillDir(io, place)))) return true;
     return hash !== null && hash !== undefined && expected.has(hash);
   });
 }
@@ -89,8 +82,8 @@ export function planSkills(
   required: readonly Place[],
   overwrite: boolean,
   /** Names the server still lists but this CLI can't act on: never removed. */
-  keep: ReadonlySet<string> = new Set(),
-  io?: Io,
+  keep: ReadonlySet<string>,
+  io: Io,
 ): SkillStep[] {
   const steps: SkillStep[] = [];
   const wanted = new Set([...desired.map((skill) => skill.name), ...keep]);

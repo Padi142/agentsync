@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MalformedHookConfig, opencodePlugin, piExtension, withAntigravityHook, withHook, withoutAntigravityHook, withoutHook,
 } from '../src/hooks.js';
+import { setup } from './harness.js';
 
 const ours = { type: 'command', command: 'agentsync sync --hook claude', timeout: 10 } as const;
 const ourGroup = { hooks: [ours] };
@@ -149,6 +150,23 @@ describe('Antigravity hooks.json', () => {
 
     const edited = { agentsync: { SessionStart: [{ ...agyOurs, timeout: 30 }] } };
     expect(withoutAntigravityHook(edited, agyOurs)).toEqual(edited);
+  });
+});
+
+describe('logout', () => {
+  it.each([
+    { agent: 'claude', file: '.claude/settings.json', theirs: { agentsync: 'my note' } },
+    { agent: 'antigravity', file: '.gemini/config/hooks.json', theirs: { hooks: ['mine'] } },
+  ])('removes the $agent hook beside a key only the other hook layout would reject', async ({ agent, file, theirs }) => {
+    const t = setup();
+    t.write(file, JSON.stringify(theirs));
+    expect((await t.cli('init', '--yes', '--agent', agent, '--server', t.server.url)).code).toBe(0);
+    expect(readFileSync(t.path(file), 'utf8')).toContain('sync --hook');
+
+    const result = await t.cli('logout', '--json');
+
+    expect(result.json()).toMatchObject({ removed: expect.arrayContaining([`~/${file}`]), kept: [] });
+    expect(JSON.parse(readFileSync(t.path(file), 'utf8'))).toEqual(theirs);
   });
 });
 

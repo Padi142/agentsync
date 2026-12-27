@@ -1,13 +1,11 @@
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { RESERVED_SKILL_NAMES, type ScannedSkill } from '@agentsync/contract';
+import { RESERVED_SKILL_NAMES, type DesiredSkill, type ScannedSkill } from '@agentsync/contract';
 import { detectClaudeHomes } from '../agents.js';
 import type { Io } from '../io.js';
 import { writeJson } from '../files.js';
 import { folderHash, HashTimeout } from './hash.js';
-import { canonicalSkillsDir, claudePlace, ownedDirs, persistedDirPlaces, recordOf, skillDir, type ManagedSkill, type Place } from './state.js';
-
-export { skillDir };
+import { canonicalPath, claudePlace, ownedDirs, persistedDirPlaces, recordOf, skillDir, uniquePlaces, type ManagedSkill, type Place } from './state.js';
 
 /** An entry of the `skills` CLI's global lock (`.skill-lock.json`, version 3). */
 interface LockEntry {
@@ -46,7 +44,7 @@ export function scanPlaces(
   managed: Readonly<Record<string, ManagedSkill>>,
   extraPlaces: readonly Place[] = [],
 ): Place[] {
-  const candidates: Place[] = [
+  return uniquePlaces([
     'agents',
     'claude',
     'antigravity',
@@ -54,16 +52,7 @@ export function scanPlaces(
     ...Object.values(managed).flatMap((record) => record.places),
     ...detectClaudeHomes(io).map((dir) => claudePlace(dir, io)),
     ...Object.values(managed).flatMap((record) => persistedDirPlaces(record, io)),
-  ];
-  const seen = new Set<string>();
-  const unique: Place[] = [];
-  for (const place of candidates) {
-    const key = canonicalSkillsDir(skillDir(io, place));
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(place);
-  }
-  return unique;
+  ], io);
 }
 
 /** Where `skills` keeps its global lock: `$XDG_STATE_HOME/skills/` if set, else `~/.agents/`. */
@@ -106,13 +95,17 @@ async function skillMdState(dir: string): Promise<'file' | 'absent' | 'unreadabl
   }
 }
 
-/** Look at `name` in all `places`; hash its copies only if `wantHash` (a hand-written folder's hash is never needed). */
+/**
+ * Look at `name` in all `places`; hash its copies only if `wantHash` (a hand-written folder's hash is
+ * never needed), against `pins` (see `folderHash`).
+ */
 async function inspect(
   io: Io,
   places: readonly Place[],
   name: string,
   wantHash: boolean,
-  record?: ManagedSkill,
+  record: ManagedSkill | undefined,
+  pins: readonly string[],
   deadline?: number,
 ): Promise<Pick<Folder, 'present' | 'skill' | 'hash' | 'placeHashes'>> {
   const present: Place[] = [];
@@ -124,7 +117,7 @@ async function inspect(
     const found = await entryState(path);
     if (found === 'no') continue;
     if (found === 'inaccessible') {
-      if (!owned?.has(canonicalSkillsDir(skillDir(io, place)))) continue;
+      if (!owned?.has(canonicalPath(skillDir(io, place)))) continue;
       present.push(place);
       unreadable.push(place);
       continue;
@@ -146,7 +139,7 @@ async function inspect(
   for (const [, dir] of realByPlace) {
     if (hashByReal.has(dir)) continue;
     try {
-      hashByReal.set(dir, await folderHash(dir, deadline));
+      hashByReal.set(dir, await folderHash(dir, deadline, pins));
     } catch (error) {
       if (error instanceof HashTimeout || allHaveSkillMd) throw error;
       hashByReal.set(dir, null);
@@ -168,16 +161,23 @@ const MAX_REPORTED = 1000;
  * the folders that came from the lock or that AgentSync manages. `names` are looked at even if absent
  * (the Skills this Machine should have); with `only`, nothing else is. A folder without a SKILL.md is
  * not reported (Claude Code keeps its own `synced/` there), and neither are the CLI's own
- * `agentsync*` skills. Past `deadline` it throws (`HashTimeout`).
+ * `agentsync*` skills. Past `deadline` it throws (`HashTimeout`). `desired` are Pins the hashes will be
+ * compared to, besides the recorded ones.
  */
 export async function scanSkills(
   io: Io,
   managed: Readonly<Record<string, ManagedSkill>>,
   names: Iterable<string> = [],
-  { deadline, only = false, places: extraPlaces = [] }: { deadline?: number; only?: boolean; places?: readonly Place[] } = {},
+  { deadline, only = false, places: extraPlaces = [], desired = [] }: {
+    deadline?: number;
+    only?: boolean;
+    places?: readonly Place[];
+    desired?: readonly Pick<DesiredSkill, 'name' | 'installedHash'>[];
+  } = {},
 ): Promise<Scan> {
   const places = scanPlaces(io, managed, extraPlaces);
   const lock = await readLock(io);
+  const desiredHashes = new Map(desired.map((skill) => [skill.name, skill.installedHash]));
   const listed = only ? [] : [...(await Promise.all(places.map((place) => listing(skillDir(io, place))))).flat(), ...Object.keys(managed)];
   const all = new Set([...listed, ...names]);
   for (const name of RESERVED_SKILL_NAMES) all.delete(name);
@@ -189,7 +189,12 @@ export async function scanSkills(
     const source = entry?.sourceType === 'github' && typeof entry.source === 'string' ? entry.source : null;
     const record = recordOf(managed, name);
     const isManaged = record !== undefined;
-    const { present, skill, hash, placeHashes } = await inspect(io, places, name, source !== null || isManaged, record, deadline);
+    const desiredHash = desiredHashes.get(name);
+    const pins = [
+      ...(desiredHash === undefined ? [] : [desiredHash]),
+      ...(record ? [record.installedHash, ...(record.previousHashes ?? [])] : []),
+    ];
+    const { present, skill, hash, placeHashes } = await inspect(io, places, name, source !== null || isManaged, record, pins, deadline);
     folders.set(name, {
       present,
       skill,
@@ -211,16 +216,19 @@ export async function scanSkills(
   return { items, folders, places };
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
 /** Drop `name` from the `skills` lock, as `skills remove` would have. */
 export async function forgetLockEntry(io: Io, name: string): Promise<void> {
   const file = lockFile(io);
-  let lock: { skills?: Record<string, unknown> };
+  let lock: unknown;
   try {
-    lock = JSON.parse(await readFile(file, 'utf8')) as typeof lock;
+    lock = JSON.parse(await readFile(file, 'utf8'));
   } catch {
     return;
   }
-  if (!lock.skills || !Object.hasOwn(lock.skills, name)) return;
+  if (!isObject(lock) || !isObject(lock.skills) || !Object.hasOwn(lock.skills, name)) return;
   delete lock.skills[name];
   writeJson(file, lock);
 }

@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { setup } from './harness.js';
 
@@ -118,6 +118,64 @@ describe('sync', () => {
     expect(t.launched).toMatchObject([{ agent: 'claude', args: [expect.stringContaining('+hand edit')] }]);
     const config = JSON.parse(read(t.path('.config/agentsync/config.json')));
     expect(config.handoffAgent).toBe('claude');
+  });
+
+  describe('when config.json changes while it runs', () => {
+    const configPath = '.config/agentsync/config.json';
+
+    /** A Machine with a Target to write; `meanwhile` runs once the server has answered. */
+    const syncing = (meanwhile: (t: ReturnType<typeof setup>) => void) => {
+      const t = setup();
+      t.registered();
+      t.server.putTemplate('one\n');
+      const { fetch } = t.server;
+      t.server.fetch = async (...args) => {
+        const response = await fetch(...args);
+        meanwhile(t);
+        return response;
+      };
+      return t;
+    };
+
+    it('keeps the other change, and still remembers what it wrote', async () => {
+      const t = syncing((t) => {
+        t.write(configPath, JSON.stringify({ ...JSON.parse(read(t.path(configPath))), handoffAgent: 'codex' }));
+      });
+
+      expect((await t.cli('sync')).code).toBe(0);
+
+      expect(JSON.parse(read(t.path(configPath)))).toMatchObject({ handoffAgent: 'codex', written: { '~/.claude/CLAUDE.md': 'one\n' } });
+    });
+
+    it('does not bring back a config that logout deleted', async () => {
+      const t = syncing((t) => rmSync(t.path(configPath), { force: true }));
+
+      await t.cli('sync');
+
+      expect(read(t.path('.claude/CLAUDE.md'))).toBe('one\n');
+      expect(existsSync(t.path(configPath))).toBe(false);
+    });
+
+    it('keeps what the agent that took over Drift synced', async () => {
+      const t = setup();
+      t.registered(both, { '~/.claude/CLAUDE.md': 'one\n', '~/.codex/AGENTS.md': 'one\n' });
+      t.write('.claude/CLAUDE.md', 'one\n');
+      t.write('.codex/AGENTS.md', 'one\nhand edit\n');
+      t.server.putTemplate('two\n');
+      t.answer('agent', 'claude');
+      // The agent folds the edit into the Template and runs `agentsync sync --overwrite`.
+      const written = { '~/.claude/CLAUDE.md': 'three\n', '~/.codex/AGENTS.md': 'three\n' };
+      t.launched.push = () => {
+        t.write('.claude/CLAUDE.md', 'three\n');
+        t.write('.codex/AGENTS.md', 'three\n');
+        t.write(configPath, JSON.stringify({ ...JSON.parse(read(t.path(configPath))), written }));
+        return 1;
+      };
+
+      expect((await t.cli('sync')).code).toBe(0);
+
+      expect(JSON.parse(read(t.path(configPath))).written).toEqual(written);
+    });
   });
 
   it('starts OpenCode with the hand-off as its prompt, not as a project directory', async () => {

@@ -28,7 +28,7 @@ describe('Machine nicknames', () => {
     expect(only(t).nickname).toBe('Home server');
   });
 
-  it('refuses an empty or overlong --name before registering', async () => {
+  it('refuses an empty or overlong --nickname before registering', async () => {
     const t = setup();
     mkdirSync(t.path('.codex'));
 
@@ -50,7 +50,7 @@ describe('Machine nicknames', () => {
     expect((await t.cli('rename', '')).code).toBe(2);
   });
 
-  it('renames a registered Machine with init --name, and an ordinary init keeps the nickname', async () => {
+  it('renames a registered Machine with init --nickname, and an ordinary init keeps the nickname', async () => {
     const t = setup();
     t.registered();
     mkdirSync(t.path('.claude'));

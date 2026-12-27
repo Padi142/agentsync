@@ -15,7 +15,7 @@ export function resolutionProblem(text: string): string | null {
 }
 
 /** Warn, without blocking, about lone `=======` lines: a leftover marker or a Markdown heading underline. */
-export function warnSuspectedMarkers(ctx: Context, text: string): void {
+function warnSuspectedMarkers(ctx: Context, text: string): void {
   const lines = suspectedConflictMarkers(text);
   if (lines.length) {
     ctx.warn(
@@ -62,9 +62,9 @@ const summary = (conflict: Conflict) => ({
   createdAt: conflict.createdAt,
 });
 
-export function parseRevision(value: string | undefined, flag = '--base'): number | undefined {
+export function parseRevision(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
-  if (!/^\d+$/.test(value)) throw usage(`${flag} must be a revision number, not "${value}".`);
+  if (!/^\d+$/.test(value)) throw usage(`--base must be a revision number, not "${value}".`);
   return Number(value);
 }
 
