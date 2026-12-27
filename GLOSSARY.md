@@ -95,5 +95,15 @@ The one-time secret returned when a Space is created, which can upload, edit, or
 _Avoid_: Edit key, space key, upload token
 
 **Agent Key**:
-A secret (`ask_…`) a signed-in user makes on the dashboard for one agent that isn't on a Machine, such as a chat assistant. It can create, list and write every Space of the account over HTTP, and nothing else. Revoking it deletes it.
+A secret (`ask_…`) a signed-in user makes on the dashboard for one agent that isn't on a Machine, such as a chat assistant. It can create, list and write every Space of the account over HTTP, and call the tools of the Connections it was given, and nothing else. Revoking it deletes it.
 _Avoid_: API key, space key, bot token
+
+### Tools
+
+**Connection**:
+A remote MCP server a user added to their account with the credentials to use it. Agent Keys the user picks can call its tools over HTTP; they never see the credentials.
+_Avoid_: Integration, MCP, plugin, server
+
+**Tool Call**:
+One use of a Connection's tool by an Agent Key. If the user set the tool to ask, the Tool Call waits until they approve or reject it on the dashboard. Each one is kept in the log.
+_Avoid_: Request (a Skill Request is something else), action, run

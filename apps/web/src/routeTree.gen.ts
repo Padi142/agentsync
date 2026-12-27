@@ -10,12 +10,14 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AppRouteImport } from './routes/_app'
+import { Route as AgentRouteImport } from './routes/agent'
 import { Route as DocsRouteImport } from './routes/docs'
 import { Route as SigninRouteImport } from './routes/signin'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as AppHistoryRouteImport } from './routes/_app/history'
 import { Route as AppSetupRouteImport } from './routes/_app/setup'
 import { Route as AppSkillsRouteImport } from './routes/_app/skills'
+import { Route as AppToolsRouteImport } from './routes/_app/tools'
 import { Route as DocsIndexRouteImport } from './routes/docs.index'
 import { Route as DocsPageRouteImport } from './routes/docs.$page'
 import { Route as SShareTokenRouteImport } from './routes/s.$shareToken'
@@ -28,6 +30,11 @@ import { Route as AppSpacesSpaceIdRouteImport } from './routes/_app/spaces.$spac
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AgentRoute = AgentRouteImport.update({
+  id: '/agent',
+  path: '/agent',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DocsRoute = DocsRouteImport.update({
@@ -58,6 +65,11 @@ const AppSetupRoute = AppSetupRouteImport.update({
 const AppSkillsRoute = AppSkillsRouteImport.update({
   id: '/skills',
   path: '/skills',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppToolsRoute = AppToolsRouteImport.update({
+  id: '/tools',
+  path: '/tools',
   getParentRoute: () => AppRoute,
 } as any)
 const DocsIndexRoute = DocsIndexRouteImport.update({
@@ -108,11 +120,13 @@ const AppSpacesSpaceIdRoute = AppSpacesSpaceIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
+  '/agent': typeof AgentRoute
   '/docs': typeof DocsRouteWithChildren
   '/signin': typeof SigninRoute
   '/history': typeof AppHistoryRoute
   '/setup': typeof AppSetupRoute
   '/skills': typeof AppSkillsRoute
+  '/tools': typeof AppToolsRoute
   '/docs/$page': typeof DocsPageRoute
   '/s/$shareToken': typeof SShareTokenRoute
   '/docs/': typeof DocsIndexRoute
@@ -124,10 +138,12 @@ export interface FileRoutesByFullPath {
   '/spaces/': typeof AppSpacesIndexRoute
 }
 export interface FileRoutesByTo {
+  '/agent': typeof AgentRoute
   '/signin': typeof SigninRoute
   '/history': typeof AppHistoryRoute
   '/setup': typeof AppSetupRoute
   '/skills': typeof AppSkillsRoute
+  '/tools': typeof AppToolsRoute
   '/docs/$page': typeof DocsPageRoute
   '/s/$shareToken': typeof SShareTokenRoute
   '/': typeof AppIndexRoute
@@ -142,11 +158,13 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
+  '/agent': typeof AgentRoute
   '/docs': typeof DocsRouteWithChildren
   '/signin': typeof SigninRoute
   '/_app/history': typeof AppHistoryRoute
   '/_app/setup': typeof AppSetupRoute
   '/_app/skills': typeof AppSkillsRoute
+  '/_app/tools': typeof AppToolsRoute
   '/docs/$page': typeof DocsPageRoute
   '/s/$shareToken': typeof SShareTokenRoute
   '/_app/': typeof AppIndexRoute
@@ -162,11 +180,13 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/agent'
     | '/docs'
     | '/signin'
     | '/history'
     | '/setup'
     | '/skills'
+    | '/tools'
     | '/docs/$page'
     | '/s/$shareToken'
     | '/docs/'
@@ -178,10 +198,12 @@ export interface FileRouteTypes {
     | '/spaces/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/agent'
     | '/signin'
     | '/history'
     | '/setup'
     | '/skills'
+    | '/tools'
     | '/docs/$page'
     | '/s/$shareToken'
     | '/'
@@ -195,11 +217,13 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_app'
+    | '/agent'
     | '/docs'
     | '/signin'
     | '/_app/history'
     | '/_app/setup'
     | '/_app/skills'
+    | '/_app/tools'
     | '/docs/$page'
     | '/s/$shareToken'
     | '/_app/'
@@ -214,6 +238,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
+  AgentRoute: typeof AgentRoute
   DocsRoute: typeof DocsRouteWithChildren
   SigninRoute: typeof SigninRoute
   SShareTokenRoute: typeof SShareTokenRoute
@@ -226,6 +251,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AppRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/agent': {
+      id: '/agent'
+      path: '/agent'
+      fullPath: '/agent'
+      preLoaderRoute: typeof AgentRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/docs': {
@@ -268,6 +300,13 @@ declare module '@tanstack/react-router' {
       path: '/skills'
       fullPath: '/skills'
       preLoaderRoute: typeof AppSkillsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/tools': {
+      id: '/_app/tools'
+      path: '/tools'
+      fullPath: '/tools'
+      preLoaderRoute: typeof AppToolsRouteImport
       parentRoute: typeof AppRoute
     }
     '/docs/': {
@@ -340,6 +379,7 @@ interface AppRouteChildren {
   AppHistoryRoute: typeof AppHistoryRoute
   AppSetupRoute: typeof AppSetupRoute
   AppSkillsRoute: typeof AppSkillsRoute
+  AppToolsRoute: typeof AppToolsRoute
   AppIndexRoute: typeof AppIndexRoute
   AppConflictsConflictIdRoute: typeof AppConflictsConflictIdRoute
   AppMachinesMachineIdRoute: typeof AppMachinesMachineIdRoute
@@ -353,6 +393,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppHistoryRoute: AppHistoryRoute,
   AppSetupRoute: AppSetupRoute,
   AppSkillsRoute: AppSkillsRoute,
+  AppToolsRoute: AppToolsRoute,
   AppIndexRoute: AppIndexRoute,
   AppConflictsConflictIdRoute: AppConflictsConflictIdRoute,
   AppMachinesMachineIdRoute: AppMachinesMachineIdRoute,
@@ -378,6 +419,7 @@ const DocsRouteWithChildren = DocsRoute._addFileChildren(DocsRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
+  AgentRoute: AgentRoute,
   DocsRoute: DocsRouteWithChildren,
   SigninRoute: SigninRoute,
   SShareTokenRoute: SShareTokenRoute,

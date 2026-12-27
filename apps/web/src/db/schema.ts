@@ -1,4 +1,4 @@
-import type { AuditRisk, ScannedSkill, SkillSyncResult, Target, VariableMap } from '@agentsync/contract';
+import type { AuditRisk, ScannedSkill, SkillSyncResult, Target, ToolAccess, ToolResult, VariableMap } from '@agentsync/contract';
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 /** A version of a skill folder: a commit that changed it, with its hashes (see `pinSchema`). */
@@ -392,8 +392,8 @@ export const spaceFile = sqliteTable(
 );
 
 /**
- * An Agent Key: lets an agent that isn't on a Machine create, list and write the user's Spaces, and nothing
- * else (docs/adr/0007-…). The key itself is never stored, only its hash. Revoking deletes the row.
+ * An Agent Key: lets an agent that isn't on a Machine create, list and write the user's Spaces, and call the
+ * tools of the Connections in `connection_key`. Nothing else (docs/adr/0007-…, 0008-…). The key itself is never stored, only its hash. Revoking deletes the row.
  */
 export const agentKey = sqliteTable(
   'agent_key',
@@ -410,10 +410,93 @@ export const agentKey = sqliteTable(
   (table) => [index('agent_key_user_idx').on(table.userId)],
 );
 
+/** A tool as its MCP server described it when last asked, and whether the user lets agents call it. */
+export interface StoredTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  readOnly: boolean;
+  access: ToolAccess;
+}
+
+/** A Connection: a remote MCP server whose tools the user's Agent Keys can call (docs/adr/0008-…). */
+export const connection = sqliteTable(
+  'connection',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    url: text('url').notNull(),
+    status: text('status', { enum: ['ready', 'signed_out'] }).notNull(),
+    /** The header its API key goes in, if it uses one. The key itself is in `secret`. */
+    header: text('header'),
+    /** Its credentials (`ConnectionSecret`), encrypted by `sealSecret`. */
+    secret: text('secret').notNull(),
+    /** Until when one request may be refreshing the OAuth tokens, so that others wait for it. */
+    refreshingUntil: integer('refreshing_until', { mode: 'timestamp_ms' }),
+    tools: text('tools', { mode: 'json' }).$type<StoredTool[]>().notNull(),
+    createdAt: timestamp('created_at'),
+  },
+  (table) => [uniqueIndex('connection_user_name_idx').on(table.userId, table.name)],
+);
+
+/** The Agent Keys that may use a Connection. */
+export const connectionKey = sqliteTable(
+  'connection_key',
+  {
+    connectionId: text('connection_id')
+      .notNull()
+      .references(() => connection.id, { onDelete: 'cascade' }),
+    keyId: text('key_id')
+      .notNull()
+      .references(() => agentKey.id, { onDelete: 'cascade' }),
+  },
+  (table) => [primaryKey({ columns: [table.connectionId, table.keyId] }), index('connection_key_key_idx').on(table.keyId)],
+);
+
+/**
+ * A tool call by an Agent Key: the log, and the calls that wait for the owner (docs/adr/0008-…). It keeps names
+ * and plain ids, not foreign keys, so the log outlives the key and the Connection.
+ */
+export const toolCall = sqliteTable(
+  'tool_call',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    keyId: text('key_id').notNull(),
+    agent: text('agent').notNull(),
+    connectionId: text('connection_id').notNull(),
+    connection: text('connection').notNull(),
+    tool: text('tool').notNull(),
+    /** JSON. Whole if the call needed approval, cut off otherwise. */
+    args: text('args').notNull(),
+    status: text('status', { enum: ['waiting', 'running', 'done', 'failed', 'rejected'] }).notNull(),
+    /** The `ToolResult` of an approved call, for its agent to fetch. */
+    result: text('result', { mode: 'json' }).$type<ToolResult>(),
+    /** Why it failed, or how the result of an approved call starts. */
+    note: text('note'),
+    /** Whether the agent saw how it ended. Until then, sending the same call again answers with this one. */
+    collected: integer('collected', { mode: 'boolean' }).notNull(),
+    createdAt: timestamp('created_at'),
+    updatedAt: timestamp('updated_at'),
+    /** When it stops waiting. `null` if it never waited. */
+    expiresAt: integer('expires_at', { mode: 'timestamp_ms' }),
+  },
+  (table) => [
+    index('tool_call_user_idx').on(table.userId, table.createdAt),
+    index('tool_call_key_idx').on(table.keyId, table.expiresAt),
+    index('tool_call_created_idx').on(table.createdAt),
+  ],
+);
+
 export const schema = {
   user, session, account, verification,
   template, templateRevision, machine, machineCredential,
   machineVariables, machineVariablesRevision, conflict, deviceAuthorization,
   skill, skillMachine, skillPinMove, skillSettings, skillExclusion, machineSkillReport, skillFolderVersion, skillRequest,
-  space, spaceFile, agentKey,
+  space, spaceFile, agentKey, connection, connectionKey, toolCall,
 };

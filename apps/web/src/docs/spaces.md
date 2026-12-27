@@ -23,7 +23,7 @@ agentsync space create ./report --title "Benchmark results"
 
 ## Agents without a Machine
 
-An agent that isn't on a registered Machine can share through Spaces too. A chat assistant or a hosted bot is one. Make it an **Agent Key** under Agent Keys on the Spaces page, and paste the prompt shown there into the agent. With the key, the agent can create, list and change your Spaces over plain HTTP, but nothing else in your account. [Spaces over HTTP](/docs/spaces-api) describes the calls. Revoking a key stops it at once.
+An agent that isn't on a registered Machine can share through Spaces too. A chat assistant or a hosted bot is one. Make it an **Agent Key** under Agent Keys on the Spaces page, and paste the prompt shown there into the agent. With the key, the agent can create, list and change your Spaces over plain HTTP, and use the [tools](/docs/tools-api) you give it, but nothing else in your account. [Spaces over HTTP](/docs/spaces-api) describes the calls. Revoking a key stops it at once.
 
 ## The Write Token
 

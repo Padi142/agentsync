@@ -9,15 +9,18 @@ import { Ago } from '../Time';
 /** What to paste into an agent so it can use `key`: the key and where its instructions are. */
 const agentPrompt = (key: string) =>
   [
-    'You can publish files to my AgentSync Spaces: live pages anyone with the link can open.',
+    'You can use my AgentSync account.',
     `Agent Key (keep it secret, send it only to ${window.location.origin}): ${key}`,
-    `How to use it: ${window.location.origin}/docs/spaces-api.md`,
+    `Publish files to my Spaces, live pages anyone with the link can open: ${window.location.origin}/docs/spaces-api.md`,
+    `Use the tools I connect for you: ${window.location.origin}/docs/tools-api.md`,
+    `If you can't send HTTP requests, use the tools in your browser: ${window.location.origin}/agent`,
     'If a request fails twice the same way, stop and tell me its status code and response body.',
   ].join('\n');
 
 /**
  * The Agent Keys section of the Spaces page: keys for agents that aren't on a Machine (a chat assistant,
- * a hosted bot), which can create and change the account's Spaces over HTTP. A new key is shown once.
+ * a hosted bot), which can create and change the account's Spaces over HTTP, and call the tools given to them on
+ * the Tools page. A new key is shown once.
  */
 export function AgentKeys({ keys }: { keys: AgentKey[] }) {
   const router = useRouter();
@@ -58,7 +61,7 @@ export function AgentKeys({ keys }: { keys: AgentKey[] }) {
     <section className="section sp-keys" aria-labelledby="agent-keys">
       <div className="section-head">
         <h2 id="agent-keys">Agent Keys</h2>
-        <p>Let an agent that isn't on a Machine create and change your Spaces.</p>
+        <p>For agents that aren't on a Machine.</p>
       </div>
       {created ? (
         <div className="sp-key-created appear">

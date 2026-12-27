@@ -32,9 +32,9 @@ export async function revokeAgentKey(env: Pick<Env, 'DB'>, userId: string, keyId
   return result.meta.changes > 0;
 }
 
-/** The user an Agent Key acts for, recording that it was used, or `null` for an unknown or revoked key. */
-export async function authenticateAgentKey(env: Pick<Env, 'DB'>, key: string): Promise<{ userId: string } | null> {
-  const row = await env.DB.prepare('UPDATE agent_key SET last_used_at = ? WHERE token_hash = ? RETURNING user_id')
-    .bind(Date.now(), await hashSecret(key)).first<{ user_id: string }>();
-  return row ? { userId: row.user_id } : null;
+/** The key, by id and name, and the user it acts for, recording that it was used, or `null` for an unknown or revoked key. */
+export async function authenticateAgentKey(env: Pick<Env, 'DB'>, key: string): Promise<{ keyId: string; name: string; userId: string } | null> {
+  const row = await env.DB.prepare('UPDATE agent_key SET last_used_at = ? WHERE token_hash = ? RETURNING id, name, user_id')
+    .bind(Date.now(), await hashSecret(key)).first<{ id: string; name: string; user_id: string }>();
+  return row ? { keyId: row.id, name: row.name, userId: row.user_id } : null;
 }
