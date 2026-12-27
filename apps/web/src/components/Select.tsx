@@ -62,13 +62,17 @@ export function Select({ label, value, options, onChange, disabled, mono }: {
       if (!button.current?.contains(event.target as Node) && !list.current?.contains(event.target as Node)) setOpen(false);
     };
     const close = () => setOpen(false);
+    // The list stays under the button only until something around them scrolls. Its own scrolling is fine.
+    const onScroll = (event: Event) => {
+      if (!list.current?.contains(event.target as Node)) close();
+    };
     document.addEventListener('pointerdown', outside);
     window.addEventListener('resize', close);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('pointerdown', outside);
       window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open]);
 

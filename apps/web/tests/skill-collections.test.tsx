@@ -1,15 +1,23 @@
 // @vitest-environment jsdom
-import type { Skill, SkillsOverview } from '@agentsync/contract';
+import type { Skill, SkillRequest, SkillsOverview } from '@agentsync/contract';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AddSkillDialog } from '../src/components/AddSkillDialog';
 import { CollectionDialog } from '../src/components/CollectionDialog';
+import { RequestDialog } from '../src/components/RequestDialog';
 import { SkillCollections } from '../src/components/SkillCollections';
 import { addSkills, useSkillActions } from '../src/skill-actions';
 
-const api = vi.hoisted(() => ({ add: vi.fn(), addMany: vi.fn(), setIgnored: vi.fn(), collection: vi.fn(), audits: vi.fn(), invalidate: vi.fn(), browse: vi.fn(), clear: vi.fn(), close: vi.fn() }));
+const { api, invalidate, close } = vi.hoisted(() => ({
+  api: {
+    addMany: vi.fn(), setIgnored: vi.fn(), collection: vi.fn(), audits: vi.fn(),
+    search: vi.fn(), inspect: vi.fn(), getRequest: vi.fn(), approveRequest: vi.fn(),
+  },
+  invalidate: vi.fn(), close: vi.fn(),
+}));
 vi.mock('../src/rpc', () => ({ rpc: { skills: api } }));
-vi.mock('@tanstack/react-router', () => ({ useRouter: () => ({ invalidate: api.invalidate }) }));
-vi.mock('../src/components/SkillDetail', () => ({ SkillDetail: () => <div>Skill details</div> }));
+vi.mock('@tanstack/react-router', () => ({ useRouter: () => ({ invalidate }) }));
+vi.mock('../src/components/SkillDetail', () => ({ SkillDetail: () => <div>Skill details</div>, Verdicts: () => null }));
 
 const synced: Skill = {
   id: 's1', name: 'tdd', repo: { id: 1, fullName: 'matt/skills' }, path: 'tdd', assignment: { to: 'all' }, autoUpdate: true, update: null, createdAt: new Date(0),
@@ -31,22 +39,23 @@ const audit = { risk: 'safe' as const, analyzedAt: new Date(0) };
 
 function Library({ data = overview, query = '' }: { data?: SkillsOverview; query?: string }) {
   const actions = useSkillActions();
-  return <><SkillCollections overview={data} actions={actions} query={query} onClearQuery={api.clear} onBrowse={api.browse} onReview={() => undefined} /><p role="status">{actions.status?.text}</p></>;
+  return <><SkillCollections overview={data} actions={actions} query={query} onClearQuery={() => undefined} onBrowse={() => undefined} onReview={() => undefined} /><p role="status">{actions.status?.text}</p></>;
 }
 function Picker() {
   const actions = useSkillActions();
-  return <CollectionDialog repo="emilkowalski/skill" onClose={api.close} overview={overview} actions={actions} />;
+  return <CollectionDialog repo="emilkowalski/skill" onClose={close} overview={overview} actions={actions} />;
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  api.invalidate.mockResolvedValue(undefined);
+  invalidate.mockResolvedValue(undefined);
   api.setIgnored.mockResolvedValue(undefined);
   api.addMany.mockImplementation(async ({ skills }: { skills: { name: string }[] }) => ({ added: skills.map(({ name }) => name), failed: [], rest: [] }));
   // Every name a test asks about is on offer, unless it says otherwise.
   api.collection.mockImplementation(async ({ repo }: { repo: string }) => ({ repo, commit: 'a'.repeat(40), names: overview.found.flatMap(({ name }) => name), next: null }));
   api.audits.mockImplementation(async ({ names }: { names: string[] }) => names.map((name) => ({ name, audits: { gen: audit, socket: audit, snyk: audit } })));
-  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+  // Some browsers throw when the dialog is already open.
+  HTMLDialogElement.prototype.showModal = function () { if (this.open) throw new DOMException('Already open', 'InvalidStateError'); this.setAttribute('open', ''); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
 });
 afterEach(cleanup);
@@ -65,14 +74,15 @@ describe('Adding skills in bulk', () => {
   });
 
   it('stops when GitHub is down, reporting everything not tried as failed', async () => {
-    api.addMany.mockResolvedValue({ added: [], failed: [{ name: 'skill-0', code: 'UPSTREAM_UNAVAILABLE' }], rest: ['skill-1', 'skill-2', 'skill-3', 'skill-4', 'skill-5'] });
+    // Each call fails on its first skill and hands back the others.
+    api.addMany.mockImplementation(async ({ skills: [first, ...rest] }: { skills: { name: string }[] }) =>
+      ({ added: [], failed: [{ name: first!.name, code: 'UPSTREAM_UNAVAILABLE' }], rest: rest.map(({ name }) => name) }));
     const total = 6 * 6;
     const { added, failed } = await addSkills(inputs(total));
     // The four calls running at once may finish, but the rest of the queue never starts.
     expect(api.addMany.mock.calls.length).toBeLessThanOrEqual(4);
     expect(added).toBe(0);
-    expect(failed.length).toBeGreaterThanOrEqual(total - 4 * 6);
-    expect(failed.map(({ name }) => name)).toContain(`skill-${total - 1}`);
+    expect(failed.map(({ name }) => name).sort()).toEqual(inputs(total).map(({ name }) => name).sort());
     expect(new Set(failed.map(({ error }) => error))).toEqual(new Set(['GitHub or skills.sh didn’t answer. Try again in a minute.']));
   });
 });
@@ -104,6 +114,15 @@ describe('the Skills lists', () => {
     expect(screen.queryByRole('button', { name: 'Sync animate' })).toBeNull();
     expect(screen.queryByRole('button', { name: /vercel-labs/ })).toBeNull();
     expect(screen.getByRole('button', { name: 'Sync 1 skill from emilkowalski/skill' })).toBeTruthy();
+  });
+
+  it('offers Update all only when nothing is filtered out, since it updates every Skill', () => {
+    const update = { pin: { ...synced.pin, commit: 'b'.repeat(40) }, audits: { gen: audit, socket: audit, snyk: audit }, audited: true };
+    const data = { ...overview, skills: ['tdd', 'tdd-two'].map((name): Skill => ({ ...synced, id: name, name, update })) };
+    const { rerender } = render(<Library data={data} />);
+    expect(screen.getByRole('button', { name: 'Update all' })).toBeTruthy();
+    rerender(<Library data={data} query="tdd-two" />);
+    expect(screen.queryByRole('button', { name: 'Update all' })).toBeNull();
   });
 
   it('confirms a bulk sync, naming flagged skills, keeps Machine versions and says why a skill failed', async () => {
@@ -165,9 +184,55 @@ describe('the Skills lists', () => {
     expect(screen.getAllByRole<HTMLInputElement>('checkbox', { hidden: true }).every((box) => !box.checked)).toBe(true);
     fireEvent.click(animate);
     fireEvent.click(screen.getByRole('button', { name: 'Sync 1 skill', hidden: true }));
-    await waitFor(() => expect(api.close).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
     expect(api.collection).toHaveBeenLastCalledWith({ repo: 'emilkowalski/skill', offset: 20, commit: 'a'.repeat(40) });
     expect(api.setIgnored).not.toHaveBeenCalled();
     expect(api.addMany).toHaveBeenCalledExactlyOnceWith({ repo: 'emilkowalski/skill', skills: [{ name: 'animate', machineId: 'laptop' }] });
+  });
+});
+
+describe('the Skills dialogs', () => {
+  it('reads a repository again after it failed, with the dialog still open', async () => {
+    api.collection.mockRejectedValueOnce(new Error('offline'));
+    render(<Picker />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again', hidden: true }));
+    expect(await screen.findByRole('checkbox', { name: /animate/, hidden: true })).toBeTruthy();
+  });
+
+  it('moves from one Skill Request to another, and says in the dialog why approving failed', async () => {
+    const request = (id: string): SkillRequest => ({
+      id, status: 'open', repo: { id: 1, fullName: `o/${id}` }, machine: { id: 'laptop', nickname: 'Laptop' }, moved: false, createdAt: new Date(0),
+      skills: [{ name: 'tdd', path: 'tdd', pin: synced.pin, audits: { gen: audit, socket: audit, snyk: audit }, conflict: null }],
+    } as unknown as SkillRequest);
+    api.getRequest.mockImplementation(async ({ requestId }: { requestId: string }) => request(requestId));
+    function Review({ id }: { id: string }) {
+      return <RequestDialog requestId={id} overview={overview} actions={useSkillActions()} onClose={close} />;
+    }
+    const { rerender } = render(<Review id="one" />);
+    await screen.findByText('o/one');
+    rerender(<Review id="two" />);
+    await screen.findByText('o/two');
+
+    api.approveRequest.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve 1 skill', hidden: true }));
+    expect((await screen.findByRole('alert', { hidden: true })).textContent).toMatch(/Check your connection/);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('opens Add skills on an empty search each time, even after closing it from a preview', async () => {
+    api.search.mockResolvedValue([{ name: 'tdd', source: 'matt/skills', installs: 1 }]);
+    api.inspect.mockReturnValue(new Promise(() => {}));
+    function Add({ open }: { open: boolean }) {
+      return <AddSkillDialog open={open} onClose={close} taken={new Set()} actions={useSkillActions()} onCollection={() => undefined} />;
+    }
+    const { rerender } = render(<Add open />);
+    fireEvent.change(screen.getByRole('searchbox', { hidden: true }), { target: { value: 'tdd' } });
+    fireEvent.click(await screen.findByRole('button', { name: /matt\/skills/, hidden: true }));
+    expect(screen.queryByRole('searchbox', { hidden: true })).toBeNull();
+    rerender(<Add open={false} />);
+    rerender(<Add open />);
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { hidden: true });
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('');
   });
 });

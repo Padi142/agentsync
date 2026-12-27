@@ -14,19 +14,24 @@ export interface ConflictHunk {
   edit: HunkSide;
 }
 
+// As `hasConflictMarkers` reads them: exactly 7 characters. A Template saved on Windows ends its lines in `\r\n`.
+const OPEN = /^<{7}(?![<|>])/;
+const SEPARATOR = /^={7}\r?$/;
+const CLOSE = /^>{7}(?![<|>])/;
+
 /** The marked hunks in `text`, in order. A hunk without its closing marker is left out. */
 export function conflictHunks(text: string): ConflictHunk[] {
   const lines = text.split('\n');
   const hunks: ConflictHunk[] = [];
   let open: { firstLine: number; current: HunkSide; edit: HunkSide | null } | null = null;
   lines.forEach((line, i) => {
-    if (line.startsWith('<<<<<<<')) {
+    if (OPEN.test(line)) {
       open = { firstLine: i + 1, current: { label: label(line), lines: [] }, edit: null };
     } else if (!open) {
       return;
-    } else if (line === '=======' && !open.edit) {
+    } else if (SEPARATOR.test(line) && !open.edit) {
       open.edit = { label: '', lines: [] };
-    } else if (line.startsWith('>>>>>>>') && open.edit) {
+    } else if (CLOSE.test(line) && open.edit) {
       hunks.push({ firstLine: open.firstLine, lastLine: i + 1, current: open.current, edit: { ...open.edit, label: label(line) } });
       open = null;
     } else {

@@ -78,11 +78,8 @@ function remarkHtmlAsText() {
 const textOf = (node: Element | ElementContent | undefined): string =>
   !node ? '' : node.type === 'text' ? node.value : 'children' in node ? node.children.map(textOf).join('') : '';
 
-export const slug = (text: string) =>
+const slug = (text: string) =>
   text.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
-
-const childrenText = (children: ReactNode): string =>
-  Array.isArray(children) ? children.map(childrenText).join('') : typeof children === 'string' ? children : '';
 
 const components: Components = {
   pre: ({ node, children }) => (
@@ -92,7 +89,8 @@ const components: Components = {
     </div>
   ),
   a: ({ href = '', children }) =>
-    href.startsWith('/') ? <Link to={href as never}>{children}</Link>
+    // `//host` leaves the site.
+    href.startsWith('/') && !href.startsWith('//') ? <Link to={href as never}>{children}</Link>
       : href.startsWith('#') ? <a href={href}>{children}</a>
       : <a href={href} target="_blank" rel="noreferrer">{children}</a>,
   table: ({ children }) => <div className="table-scroll"><table>{children}</table></div>,
@@ -121,8 +119,8 @@ const docsComponents: Components = {
   code: ({ className, children }) => (
     <code className={className}>{typeof children === 'string' ? withInstallDirInput(children) : children}</code>
   ),
-  h2: ({ children }) => <h2 id={slug(childrenText(children))}>{children}</h2>,
-  h3: ({ children }) => <h3 id={slug(childrenText(children))}>{children}</h3>,
+  h2: ({ node, children }) => <h2 id={slug(textOf(node))}>{children}</h2>,
+  h3: ({ node, children }) => <h3 id={slug(textOf(node))}>{children}</h3>,
 };
 
 /**

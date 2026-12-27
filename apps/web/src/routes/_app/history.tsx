@@ -32,20 +32,32 @@ function History() {
   const router = useRouter();
   const navigate = useOwnNavigate();
   const [compare, setCompare] = useState<'previous' | 'current'>('previous');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
   const rollback = async () => {
-    if (!revision) return;
+    if (!revision || rollingBack) return;
+    setRollingBack(true);
+    try {
+      await restore(revision.revision);
+    } finally {
+      setRollingBack(false);
+    }
+  };
+  const restore = async (from: number) => {
     // History stays mounted while the selection changes. The router's latest location moves as
     // soon as a navigation starts, before its page loads, so it shows whether the user went
     // elsewhere while the rollback was running.
     const startedAt = router.latestLocation.href;
     const [error, saved] = await safe(rpc.template.rollback({
-      revision: revision.revision, expectedRevision: template.revision,
+      revision: from, expectedRevision: template.revision,
     }));
     if (error) {
-      setNotice(isDefinedError(error) && error.code === 'CONFLICT'
-        ? 'The Template changed meanwhile, so nothing was rolled back. Check the newest revision and try again.'
-        : 'Rolling back failed. Please try again.');
+      setNotice({
+        kind: 'error',
+        text: isDefinedError(error) && error.code === 'CONFLICT'
+          ? 'The Template changed meanwhile, so nothing was rolled back. Check the newest revision and try again.'
+          : 'Rolling back failed. Please try again.',
+      });
       await router.invalidate();
       return;
     }
@@ -54,7 +66,7 @@ function History() {
     } else {
       await router.invalidate(); // Show the new revision in the list, but keep the selection.
     }
-    setNotice(`Restored revision ${revision.revision} as revision ${saved.revision}.`);
+    setNotice({ kind: 'success', text: `Restored revision ${from} as revision ${saved.revision}.` });
   };
 
   if (!revision) {
@@ -72,6 +84,8 @@ function History() {
     );
   }
   const isCurrent = revision.revision === template.revision;
+  // The current revision has only its own change to show, whatever was picked for the last one.
+  const shown = isCurrent ? 'previous' : compare;
   return (
     <>
       <TemplateBar />
@@ -84,7 +98,7 @@ function History() {
                   to="/history"
                   search={{ revision: entry.revision }}
                   className={entry.revision === revision.revision ? 'revision-link active' : 'revision-link'}
-                  onClick={() => setNotice('')}
+                  onClick={() => setNotice(null)}
                 >
                   <strong>
                     Revision {entry.revision}
@@ -104,22 +118,22 @@ function History() {
             </div>
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
               <div className="segmented" role="group" aria-label="Compare">
-                <button type="button" aria-pressed={compare === 'previous'} onClick={() => setCompare('previous')}>
+                <button type="button" aria-pressed={shown === 'previous'} onClick={() => setCompare('previous')}>
                   What it changed
                 </button>
-                <button type="button" aria-pressed={compare === 'current'} onClick={() => setCompare('current')} disabled={isCurrent}>
+                <button type="button" aria-pressed={shown === 'current'} onClick={() => setCompare('current')} disabled={isCurrent}>
                   Compared to current
                 </button>
               </div>
               {isCurrent ? null : (
-                <button className="button small" type="button" onClick={rollback}>Roll back to this revision</button>
+                <button className="button small" type="button" onClick={rollback} disabled={rollingBack}>Roll back to this revision</button>
               )}
             </div>
           </div>
           {notice ? (
-            <p className={`callout appear ${/failed|nothing was rolled back/.test(notice) ? 'error' : 'success'}`} role="status">{notice}</p>
+            <p className={`callout appear ${notice.kind}`} role="status">{notice.text}</p>
           ) : null}
-          {compare === 'current' && !isCurrent ? (
+          {shown === 'current' ? (
             <>
               <p className="muted">Rolling back would make these changes to revision {template.revision}:</p>
               <Diff before={template.text} after={revision.text} />

@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import type { PublicSpace, SpaceFile } from '@agentsync/contract';
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { routeMocks } from './route-mocks';
 import {
   buildTree, defaultFile, fileKind, pickFile, resolveSpacePath, withBaseHref,
 } from '../src/components/spaces/files';
 import { liveReducer, useLiveSpace, type Loaded } from '../src/components/spaces/live';
+
+vi.mock('@tanstack/react-router', () => routeMocks.module);
+const { SpaceViewer } = await import('../src/components/spaces/SpaceViewer');
 
 const TOKEN = 'a'.repeat(32);
 
@@ -47,7 +51,7 @@ describe('resolveSpacePath', () => {
   });
 
   it('leaves URLs that point outside the Space alone', () => {
-    for (const url of ['https://x.test/a.png', 'mailto:a@b.c', '//cdn.test/x.js', '#top', '../../etc/passwd', 'data:image/png;base64,AA']) {
+    for (const url of ['https://x.test/a.png', 'mailto:a@b.c', '//cdn.test/x.js', '#top', '../../outside.txt', '?tab=1', '?tab=1#sec', 'data:image/png;base64,AA']) {
       expect(resolveSpacePath(url, 'docs')).toBeNull();
     }
   });
@@ -116,9 +120,8 @@ class FakeSocket {
   onopen: (() => void) | null = null;
   onmessage: ((message: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
-  closed = false;
   constructor(readonly url: string) { FakeSocket.all.push(this); }
-  close() { this.closed = true; }
+  close() {}
   open() { this.onopen?.(); }
   send(event: unknown) { this.onmessage?.({ data: JSON.stringify(event) }); }
   drop() { this.onclose?.(); }
@@ -180,4 +183,64 @@ describe('useLiveSpace', () => {
     expect(FakeSocket.all).toHaveLength(1);
   });
 
+  /** Fetches that answer when the test says so, in order of asking. */
+  const pendingFetches = () => {
+    const answers: ((body: unknown) => Promise<void>)[] = [];
+    fetchSpace.mockImplementation(() => new Promise((resolve) => {
+      answers.push((body) => act(async () => resolve(new Response(JSON.stringify(body)))));
+    }));
+    return answers;
+  };
+  const paths = (state: Loaded) => state.kind === 'space' && state.space.files.map((f) => f.path);
+
+  it('keeps what an event brought while a fetch was running, along with what the fetch found', async () => {
+    const answers = pendingFetches();
+    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }));
+    act(() => FakeSocket.all[0]!.open());
+    act(() => FakeSocket.all[0]!.send({ type: 'file', file: file('new.md') }));
+    await answers[0]!(space([file('missed.md')]));
+    expect(paths(result.current)).toEqual(['missed.md', 'new.md']);
+  });
+
+  it('drops a fetch that answers after a later one', async () => {
+    const answers = pendingFetches();
+    const { result } = renderHook(() => useLiveSpace(TOKEN, { kind: 'space', space: space([]) }));
+    act(() => FakeSocket.all[0]!.open());
+    act(() => FakeSocket.all[0]!.drop());
+    act(() => vi.advanceTimersByTime(1000));
+    act(() => FakeSocket.all[1]!.open());
+    await answers[1]!(space([file('newer.md')]));
+    await answers[0]!(space([file('older.md')]));
+    expect(paths(result.current)).toEqual(['newer.md']);
+  });
+
+  describe('SpaceViewer notices', () => {
+    // PDFs show a download card, so nothing but the Space itself is fetched.
+    const pdf = (path: string, sha?: string) => ({ ...file(path, sha), contentType: 'application/pdf' });
+    const view = (requested: string) => (
+      <SpaceViewer shareToken={TOKEN} initial={{ kind: 'space', space: space([pdf('a.pdf'), pdf('b.pdf'), pdf('c.pdf')]) }} requested={requested} onSelect={() => {}} />
+    );
+    const send = (event: unknown) => act(() => FakeSocket.all[0]!.send(event));
+
+    it('says "Updated" only for the file that was', () => {
+      const { rerender } = render(view('a.pdf'));
+      send({ type: 'file', file: pdf('a.pdf', '1') });
+      expect(screen.getByText('Updated')).toBeTruthy();
+      rerender(view('b.pdf'));
+      expect(screen.queryByText('Updated')).toBeNull();
+    });
+
+    it('drops the deleted-file notice when another file is shown, or when the file comes back', () => {
+      const { rerender } = render(view('b.pdf'));
+      send({ type: 'fileDeleted', path: 'b.pdf' });
+      expect(screen.getByText(/was deleted/)).toBeTruthy();
+      send({ type: 'file', file: pdf('b.pdf') });
+      expect(screen.queryByText(/was deleted/)).toBeNull();
+
+      send({ type: 'fileDeleted', path: 'b.pdf' });
+      expect(screen.getByText(/was deleted/)).toBeTruthy();
+      rerender(view('c.pdf')); // As the browser's Back button would.
+      expect(screen.queryByText(/was deleted/)).toBeNull();
+    });
+  });
 });

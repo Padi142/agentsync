@@ -38,15 +38,16 @@ export function AddSkillDialog({ open, onClose, taken, actions, onCollection }: 
   useEffect(() => {
     const element = dialog.current;
     if (!element) return;
-    if (open && !element.open) {
-      session.current += 1;
+    if (!open) {
+      if (element.open) element.close();
+      // Start over now, so the next opening has the search input to focus and shows nothing old.
       setQuery('');
       setResults(null);
       setPicked(null);
+    } else if (!element.open) {
+      session.current += 1;
       element.showModal();
       input.current?.focus();
-    } else if (!open && element.open) {
-      element.close();
     }
   }, [open]);
 

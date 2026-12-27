@@ -1,15 +1,16 @@
 import type { Skill, SkillsOverview } from '@agentsync/contract';
 import { rpc } from '../rpc';
 import type { SkillActions } from '../skill-actions';
-import { askText, describeState, isAssigned, machineNames, shortCommit, type Entry } from '../skills';
+import { askText, describeState, isAssigned, machineNames, nicknameOf, shortCommit, type Entry } from '../skills';
 import { Icon } from './Icon';
 import { SkillDetail } from './SkillDetail';
+import { NotOnButton, UpdateButton, UseEverywhereButton } from './SkillFixes';
 
 /** "k of n machines" that have it installed; hovering names each Machine's state. */
 function MachineCount({ skill, overview }: { skill: Skill; overview: SkillsOverview }) {
   const set = skill.machines.filter((state) => isAssigned(skill, state.machineId));
   const installed = set.filter((state) => state.status === 'installed').length;
-  const states = skill.machines.map((state) => `${overview.machines.find((machine) => machine.id === state.machineId)?.nickname}: ${describeState(skill, state).label}`);
+  const states = skill.machines.map((state) => `${nicknameOf(state.machineId, overview.machines)}: ${describeState(skill, state).label}`);
   return <span className="sk-dots" title={states.join('\n')}>{installed} of {set.length} {set.length === 1 ? 'machine' : 'machines'}</span>;
 }
 
@@ -24,17 +25,15 @@ export function EntryRow({ entry, overview, actions, open, onToggle, onIgnore, s
   actions: SkillActions;
   onIgnore?: () => void;
   selected?: boolean;
-  onSelect?: (() => void) | undefined;
+  onSelect?: () => void;
   open: boolean;
   onToggle: () => void;
 }) {
-  const { busy } = actions;
-  const act = actions.run;
-  const nickname = (id: string) => overview.machines.find((machine) => machine.id === id)?.nickname ?? 'a Machine';
+  const { busy, run } = actions;
 
   if (entry.type === 'found') {
     const { found } = entry;
-    const source = found.machines[0]!; // Sync pins the first Machine's copy, so show its commit.
+    const source = found.machines[0]; // Sync pins the first Machine's copy, so show its commit.
     return (
       <li>
         <div className="sk-line" data-selectable={onSelect ? true : undefined}>
@@ -46,8 +45,8 @@ export function EntryRow({ entry, overview, actions, open, onToggle, onIgnore, s
           <div className="sk-line-action">
             <button type="button" className="sk-text-button" disabled={!!busy} onClick={onIgnore} title="Hide from this list">Ignore</button>
             <button type="button" className="button small secondary" disabled={!!busy} aria-label={`Sync ${found.name}`}
-              onClick={() => act(`add:${found.name}`, () => rpc.skills.add({ repo: found.source, name: found.name, machineId: source.machineId }),
-                (added) => `${added.name} now syncing at ${shortCommit(added.pin.commit)}, the version ${nickname(source.machineId)} has`)}>
+              onClick={() => run(`add:${found.name}`, () => rpc.skills.add({ repo: found.source, name: found.name, machineId: source.machineId }),
+                (added) => `${added.name} now syncing at ${shortCommit(added.pin.commit)}, the version ${nicknameOf(source.machineId, overview.machines)} has`)}>
               {busy === `add:${found.name}` ? 'Syncing…' : 'Sync'}
             </button>
           </div>
@@ -59,37 +58,14 @@ export function EntryRow({ entry, overview, actions, open, onToggle, onIgnore, s
   const { skill } = entry;
   const [first, ...more] = entry.asks;
 
-  let action = null;
-  if (first?.kind === 'update' && skill.update) {
-    const commit = skill.update.pin.commit;
-    action = (
-      <button type="button" className={`button small${first.risky.length ? ' secondary' : ''}`} disabled={!!busy}
-        onClick={() => act(`update:${skill.id}`, () => rpc.skills.update({ skillId: skill.id, commit }), () => `${skill.name} pinned to ${shortCommit(commit)}`)}>
-        {first.risky.length ? 'Update anyway' : 'Update'}
-      </button>
-    );
-  } else if (first?.kind === 'newer') {
-    action = (
-      <button type="button" className="button small secondary" disabled={!!busy}
-        onClick={() => act(`update:${skill.id}`, () => rpc.skills.update({ skillId: skill.id, commit: first.commit }),
-          () => `${skill.name} pinned to ${shortCommit(first.commit)} on every Machine`)}>
-        Use everywhere
-      </button>
-    );
-  } else if (first?.kind === 'blocked') {
-    const rest = overview.machines.map((machine) => machine.id).filter((id) => id !== first.machineId && isAssigned(skill, id));
-    action = (
-      <button type="button" className="button small secondary" disabled={!!busy}
-        onClick={() => act(`assign:${skill.id}`, () => rpc.skills.assign({ skillId: skill.id, assignment: { to: 'chosen', machineIds: rest } }),
-          () => `${skill.name} comes off ${nickname(first.machineId)} on its next skills sync`)}>
-        Not on {nickname(first.machineId)}
-      </button>
-    );
-  }
+  const action = first?.kind === 'update' && skill.update ? <UpdateButton skill={skill} update={skill.update} actions={actions} />
+    : first?.kind === 'newer' ? <UseEverywhereButton skill={skill} commit={first.commit} actions={actions} />
+    : first?.kind === 'blocked' ? <NotOnButton skill={skill} machineId={first.machineId} machines={overview.machines} actions={actions} />
+    : null;
 
   const reason = first ? (
     <span className="sk-reason" data-tone={first.kind === 'update' ? (first.risky.length ? 'warn' : 'update') : first.kind === 'failed' ? 'error' : first.kind === 'newer' ? undefined : 'warn'}>
-      {askText(first, skill, overview.machines)}
+      {askText(first, overview.machines)}
       {more.length ? <span className="muted">+{more.length}</span> : null}
     </span>
   ) : <span className="sk-reason" aria-label="Nothing to do"><Icon name="check" /></span>;

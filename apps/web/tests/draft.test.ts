@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { begin, edit, end, follow, isDirty, load, rebase, saved, start } from '../src/draft';
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { begin, edit, end, follow, isDirty, load, rebase, saved, start, useDraft } from '../src/draft';
 
 const same = (a: string, b: string) => a === b;
 
@@ -48,5 +50,24 @@ describe('draft', () => {
   it('loads another revision, dropping edits, when idle', () => {
     const draft = edit(start({ revision: 1, value: 'base' }), 'mine');
     expect(load(draft, { revision: 3, value: 'theirs' })).toEqual(start({ revision: 3, value: 'theirs' }));
+  });
+});
+
+describe('useDraft', () => {
+  it('starts no second save in the same tick, and stays busy until the first is done', async () => {
+    const { result } = renderHook(() => useDraft({ revision: 1, value: 'base' }));
+    let finish!: () => void;
+    const first = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const second = vi.fn(async () => {});
+    let saving!: Promise<unknown>;
+    // Both calls come from one render, before `busy` shows.
+    await act(async () => { saving = result.current.run(first); await result.current.run(second); });
+    expect(second).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe(true);
+
+    await act(async () => { finish(); await saving; });
+    expect(result.current.busy).toBe(false);
+    await act(async () => { await result.current.run(second); });
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });

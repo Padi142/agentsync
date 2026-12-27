@@ -1,9 +1,9 @@
 import type { SkillsOverview } from '@agentsync/contract';
 import { safe } from '@orpc/client';
 import { useEffect, useRef, useState } from 'react';
-import { rpc } from '../rpc';
 import { addSkills, collectionMessage, progressText, readCollection, skillErrorText, type SkillActions, type SyncProgress } from '../skill-actions';
 import { Icon } from './Icon';
+import { toggleKey } from './toggle-key';
 
 /** Pick skills to sync from everything in a repository. Nothing starts ticked, and leaving a skill unticked changes nothing. */
 export function CollectionDialog({ repo, onClose, overview, actions }: {
@@ -27,7 +27,8 @@ export function CollectionDialog({ repo, onClose, overview, actions }: {
 
   useEffect(() => {
     if (!repo) { dialog.current?.close(); return; }
-    dialog.current?.showModal();
+    // Trying again runs this while the dialog is open, where `showModal` throws in some browsers.
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
     session.current++;
     let live = true;
     setLoading(true);
@@ -66,7 +67,6 @@ export function CollectionDialog({ repo, onClose, overview, actions }: {
     try {
       let partial = false;
       const ok = await actions.run(`add-collection:${source}`, async () => {
-        // Each add gets a separate Worker request budget.
         const result = await addSkills(picked.map((name) => {
           const found = foundHere(name);
           return { repo: source, name, machineId: found?.kind === 'github' ? found.machines[0]?.machineId : undefined };
@@ -100,11 +100,7 @@ export function CollectionDialog({ repo, onClose, overview, actions }: {
             const own = overview.skills.some((skill) => skill.name === name && skill.repo.fullName.toLowerCase() === source.toLowerCase());
             const failure = failures.find((item) => item.name === name);
             return <li key={name}><label><input type="checkbox" className="sk-checkbox" checked={added || selected.has(name)} disabled={busy || added}
-              onChange={(event) => setSelected((current) => {
-                const next = new Set(current);
-                if (event.target.checked) next.add(name); else next.delete(name);
-                return next;
-              })} /><span><strong>{name}</strong>{failure ? <small className="status-line" data-tone="error">{failure.error}</small> : null}</span>
+              onChange={() => setSelected((current) => toggleKey(current, name))} /><span><strong>{name}</strong>{failure ? <small className="status-line" data-tone="error">{failure.error}</small> : null}</span>
               <span className="sk-option-state" data-added={own || undefined}>{own ? 'Synced' : added ? 'Name already in use' : onMachines ? 'On your machines' : ignoredHere(name) ? 'Ignored' : ''}</span>
             </label></li>;
           })}</ul>

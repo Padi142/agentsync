@@ -193,7 +193,11 @@ function Resolver() {
             ) : (
               <div className="preview-empty">
                 <h2 style={{ color: 'var(--ink)' }}>Nothing left to pick</h2>
-                <p>{blocked ? 'Fix the issues listed under the editor, then save.' : 'Check the merged Template, then save and resolve.'}</p>
+                <p>
+                  {closedElsewhere ? 'This Conflict is already closed, so there is nothing to save here.'
+                    : blocked ? 'Fix the issues listed under the editor, then save.'
+                    : 'Check the merged Template, then save and resolve.'}
+                </p>
               </div>
             )}
             {newer ? (

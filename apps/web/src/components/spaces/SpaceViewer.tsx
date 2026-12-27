@@ -3,10 +3,10 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CopyButton } from '../Copy';
 import { BrandMark, Icon } from '../Icon';
+import { toggleKey } from '../toggle-key';
 import { FileView, viewerUrl } from './FileView';
 import { buildTree, formatBytes, pickFile, rawUrl, type TreeNode } from './files';
 import { useLiveSpace, type Loaded } from './live';
-import { SpaceIcon } from './SpaceIcon';
 
 /** Below this width the file tree is a drawer over the file, closed until asked for. */
 const NARROW = '(max-width: 760px)';
@@ -80,7 +80,7 @@ function Viewer({ shareToken, space, requested, onSelect }: {
             <>
               <button type="button" className="icon-button" aria-label={sidebar ? 'Hide files' : 'Show files'}
                 aria-expanded={sidebar} title={sidebar ? 'Hide files' : 'Show files'} onClick={() => setSidebar(!sidebar)}>
-                <SpaceIcon name="sidebar" />
+                <Icon name="sidebar" />
               </button>
               <code className="sv-path" title={file?.path}>{file?.path}</code>
             </>
@@ -90,10 +90,10 @@ function Viewer({ shareToken, space, requested, onSelect }: {
             <CopyButton text={link} label="Copy link" />
             {file ? (
               <a className="icon-button" href={rawUrl(origin, shareToken, file.path)} target="_blank" rel="noreferrer"
-                aria-label="Open raw file" title="Open raw file"><SpaceIcon name="external" /></a>
+                aria-label="Open raw file" title="Open raw file"><Icon name="external" /></a>
             ) : null}
             <a className="icon-button" href={SPACE_PUBLIC_ROUTES.zip(shareToken)} download aria-label="Download all as ZIP"
-              title="Download all as ZIP"><SpaceIcon name="download" /></a>
+              title="Download all as ZIP"><Icon name="download" /></a>
           </span>
         </header>
         {removed.path || missing ? (
@@ -105,7 +105,7 @@ function Viewer({ shareToken, space, requested, onSelect }: {
             </span>
           </p>
         ) : null}
-        <div className="sv-content" key={file?.path} data-kind={file ? undefined : 'empty'}>
+        <div className="sv-content" key={file?.path}>
           {file ? <FileView origin={origin} shareToken={shareToken} file={file} paths={paths} onOpen={open} />
             : <p className="sv-loading">Nothing here yet. Files show up as they’re added.</p>}
         </div>
@@ -114,14 +114,15 @@ function Viewer({ shareToken, space, requested, onSelect }: {
   );
 }
 
-/** A changing value while the open file was just replaced by a newer version, for a moment. */
+/** A changing value while the open file was just replaced by a newer version, for a moment or until another file is shown. */
 function useUpdated(file: SpaceFile | undefined) {
   const last = useRef(file);
   const [flash, setFlash] = useState<string | null>(null);
   useEffect(() => {
     const before = last.current;
     last.current = file;
-    if (file && before && before.path === file.path && before.sha256 !== file.sha256) setFlash(file.sha256);
+    if (before?.path !== file?.path) setFlash(null);
+    else if (file && before?.sha256 !== file.sha256) setFlash(file.sha256);
   }, [file]);
   useEffect(() => {
     if (!flash) return;
@@ -131,13 +132,15 @@ function useUpdated(file: SpaceFile | undefined) {
   return flash;
 }
 
-/** The path of the file that was open until it was deleted, until another file is opened. */
+/** The path of the file that was open until it was deleted, until another file is shown or it comes back. */
 function useRemoved(shown: string | undefined, paths: ReadonlySet<string>) {
   const last = useRef(shown);
   const [path, setPath] = useState<string | null>(null);
   useEffect(() => {
-    if (last.current && last.current !== shown && !paths.has(last.current)) setPath(last.current);
+    const before = last.current;
     last.current = shown;
+    if (before !== shown) setPath(before && !paths.has(before) ? before : null);
+    else setPath((was) => (was && paths.has(was) ? null : was));
   }, [shown, paths]);
   return { path, clear: () => setPath(null) };
 }
@@ -153,11 +156,6 @@ function FileTree({ files, selected, onOpen }: { files: SpaceFile[]; selected: s
       return open.length === was.size ? was : new Set(open);
     });
   }, [selected]);
-  const toggle = (path: string) => setCollapsed((was) => {
-    const next = new Set(was);
-    if (!next.delete(path)) next.add(path);
-    return next;
-  });
   const render = (nodes: TreeNode<SpaceFile>[], depth: number) => (
     <ul className="sv-tree" role={depth ? 'group' : undefined}>
       {nodes.map((node) => (
@@ -165,7 +163,7 @@ function FileTree({ files, selected, onOpen }: { files: SpaceFile[]; selected: s
           {node.kind === 'folder' ? (
             <>
               <button type="button" className="sv-node" style={{ paddingLeft: 8 + depth * 14 }}
-                aria-expanded={!collapsed.has(node.path)} onClick={() => toggle(node.path)}>
+                aria-expanded={!collapsed.has(node.path)} onClick={() => setCollapsed((was) => toggleKey(was, node.path))}>
                 <Icon name="chevron" size={12} />
                 <span>{node.name}</span>
               </button>

@@ -81,14 +81,15 @@ const SCHEME = /^[a-z][a-z\d+.-]*:/i;
 
 /**
  * The Space path a URL inside the file at `dir` points to, with its `#hash`, or `null` for URLs that
- * leave the Space: other schemes, `//host`, plain `#anchors`, or `..` above the root. A leading `/`
+ * leave the Space or name no path: other schemes, `//host`, plain `#anchors` or `?queries`, or `..` above the root. A leading `/`
  * means the Space's root.
  */
 export function resolveSpacePath(url: string, dir: string): { path: string; hash: string } | null {
   if (!url || SCHEME.test(url) || url.startsWith('//') || url.startsWith('#')) return null;
   const hashAt = url.indexOf('#');
   const hash = hashAt < 0 ? '' : url.slice(hashAt);
-  const bare = url.slice(0, hashAt < 0 ? undefined : hashAt).split('?')[0]!;
+  const bare = url.slice(0, hashAt < 0 ? undefined : hashAt).split('?')[0];
+  if (!bare) return null;
   const segments = bare.startsWith('/') ? [] : dir.split('/').filter(Boolean);
   for (const raw of bare.split('/')) {
     let segment: string;

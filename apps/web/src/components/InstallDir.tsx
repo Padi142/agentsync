@@ -3,7 +3,7 @@ import { fillInstallDir, INSTALL_DIR, installCommand, setInstallDir, useInstallD
 import { Command } from './Copy';
 
 /** The install folder, editable in place inside a command. Sized to its text, so it reads as part of the line. */
-export function InstallDirInput() {
+function InstallDirInput() {
   const dir = useInstallDir();
   return (
     <input className="install-dir" aria-label="Install folder" title="Where to clone AgentSync. Click to change it."

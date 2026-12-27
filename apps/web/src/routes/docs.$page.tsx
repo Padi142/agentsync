@@ -1,5 +1,4 @@
 import { createFileRoute, Link, notFound } from '@tanstack/react-router';
-import { serverUrl } from '../commands';
 import { Markdown } from '../components/Markdown';
 import { DOCS, findDoc } from '../docs';
 
@@ -28,13 +27,13 @@ function DocPage() {
   const next = DOCS[index + 1];
   return (
     <article className="docs-article">
-      <Markdown docs>{doc.body.replaceAll('<SERVER_URL>', serverUrl())}</Markdown>
+      <Markdown docs>{doc.body.replaceAll('<SERVER_URL>', window.location.origin)}</Markdown>
       <nav className="docs-pager" aria-label="More docs">
         {previous ? (
           <Link to="/docs/$page" params={{ page: previous.slug }}><span>Previous</span>{previous.title}</Link>
         ) : null}
         {next ? (
-          <Link to="/docs/$page" params={{ page: next.slug }}><span>Next</span>{next.title}</Link>
+          <Link className="docs-pager-next" to="/docs/$page" params={{ page: next.slug }}><span>Next</span>{next.title}</Link>
         ) : null}
       </nav>
     </article>

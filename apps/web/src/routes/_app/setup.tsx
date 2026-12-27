@@ -3,12 +3,12 @@ import prompt from '../../../../../packages/cli/setup-prompt.md?raw';
 import { CopyBlock } from '../../components/Copy';
 import { InstallCommand } from '../../components/InstallDir';
 import { Icon } from '../../components/Icon';
-import { fillInstallDir, serverUrl, useInstallDir } from '../../commands';
+import { fillInstallDir, useInstallDir } from '../../commands';
 
 export const Route = createFileRoute('/_app/setup')({ component: Setup });
 
 function Setup() {
-  const server = serverUrl();
+  const server = window.location.origin;
   const dir = useInstallDir();
   return (
     <div className="page">

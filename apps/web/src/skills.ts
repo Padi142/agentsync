@@ -17,8 +17,12 @@ export const riskyVerdicts = (audits: Audits) =>
     return risk === 'high' || risk === 'critical' ? [`${label} ${RISK_NAMES[risk]}`] : [];
   });
 
+/** True when no scanner has rated the version. */
+export const isUnaudited = (audits: Audits) => SCANNERS.every(([key]) => !audits[key]);
+
 type Machines = SkillsOverview['machines'];
-export type MachineState = Skill['machines'][number];
+
+export const nicknameOf = (id: string, machines: Machines) => machines.find((machine) => machine.id === id)?.nickname ?? 'a Machine';
 
 /** How a Machine × Skill state reads: a dot, a short label and a line of detail. */
 export function describeState(skill: Pick<Skill, 'name' | 'pin' | 'assignment'>, state: MachineSkillState & { machineId: string }) {
@@ -46,8 +50,8 @@ export function describeState(skill: Pick<Skill, 'name' | 'pin' | 'assignment'>,
  * Something a Skill needs from the person, most pressing kind first: an update, a newer version on
  * a Machine, a failed install, a blocked one, a hand edit.
  */
-export type Ask =
-  | { kind: 'update'; risky: string[] }
+type Ask =
+  | { kind: 'update'; commit: string; risky: string[] }
   | { kind: 'newer'; machineId: string; commit: string }
   | { kind: 'failed'; machineId: string }
   | { kind: 'blocked'; machineId: string }
@@ -56,9 +60,9 @@ export type Ask =
 const ORDER: Ask['kind'][] = ['update', 'newer', 'failed', 'blocked', 'drifted'];
 
 /** What one Skill needs from the person, most pressing first. */
-export function asksOf(skill: Skill): Ask[] {
+function asksOf(skill: Skill): Ask[] {
   const asks: Ask[] = [];
-  if (skill.update) asks.push({ kind: 'update', risky: riskyVerdicts(skill.update.audits) });
+  if (skill.update) asks.push({ kind: 'update', commit: skill.update.pin.commit, risky: riskyVerdicts(skill.update.audits) });
   for (const state of skill.machines) {
     if (state.status === 'newer') asks.push({ kind: 'newer', machineId: state.machineId, commit: state.commit });
     if (state.status === 'failed' || state.status === 'blocked' || state.status === 'drifted') {
@@ -69,14 +73,13 @@ export function asksOf(skill: Skill): Ask[] {
 }
 
 /** The reason a row shows on the right, e.g. "Update to 1a2c79d, Snyk High". */
-export function askText(ask: Ask, skill: Skill | null, machines: Machines): string {
-  const name = (id: string) => machines.find((machine) => machine.id === id)?.nickname ?? 'a Machine';
+export function askText(ask: Ask, machines: Machines): string {
   switch (ask.kind) {
-    case 'update': return `Update to ${shortCommit(skill!.update!.pin.commit)}${ask.risky.length ? `, ${ask.risky.join(', ')}` : ''}`;
-    case 'newer': return `Newer on ${name(ask.machineId)}`;
-    case 'failed': return `Failed on ${name(ask.machineId)}`;
-    case 'blocked': return `Blocked on ${name(ask.machineId)}`;
-    case 'drifted': return `Hand edited on ${name(ask.machineId)}`;
+    case 'update': return `Update to ${shortCommit(ask.commit)}${ask.risky.length ? `, ${ask.risky.join(', ')}` : ''}`;
+    case 'newer': return `Newer on ${nicknameOf(ask.machineId, machines)}`;
+    case 'failed': return `Failed on ${nicknameOf(ask.machineId, machines)}`;
+    case 'blocked': return `Blocked on ${nicknameOf(ask.machineId, machines)}`;
+    case 'drifted': return `Hand edited on ${nicknameOf(ask.machineId, machines)}`;
   }
 }
 
@@ -95,13 +98,13 @@ export interface SkillCollection {
 }
 
 export const entryName = (entry: CollectionEntry) => entry.type === 'skill' ? entry.skill.name : entry.type === 'found' ? entry.found.name : entry.name;
-export const entryRepo = (entry: CollectionEntry) => entry.type === 'skill' ? entry.skill.repo.fullName : entry.type === 'found' ? entry.found.source : entry.repo;
+const entryRepo = (entry: CollectionEntry) => entry.type === 'skill' ? entry.skill.repo.fullName : entry.type === 'found' ? entry.found.source : entry.repo;
 
 /** One collection per repository; exclusions stay visible even after the source Machine disappears. */
 export function collectionsOf(overview: SkillsOverview): SkillCollection[] {
   const ignored = new Set(overview.ignored.map(({ repo, name }) => `${repo.toLowerCase()}:${name}`));
   const entries: CollectionEntry[] = [
-    ...entriesOf(overview).filter((entry) => !ignored.has(`${entryRepo(entry).toLowerCase()}:${entryName(entry)}`)),
+    ...entriesOf(overview).filter((entry) => entry.type === 'skill' || !ignored.has(`${entryRepo(entry).toLowerCase()}:${entryName(entry)}`)),
     ...overview.ignored.map(({ repo, name }): CollectionEntry => ({ key: `ignored:${repo}:${name}`, type: 'ignored', repo, name, asks: [] })),
   ];
   const groups = new Map<string, SkillCollection>();
@@ -137,7 +140,7 @@ export const isAssigned = (skill: Pick<Skill, 'assignment'>, machineId: string) 
 /** The Machines named, or just how many once names would crowd a row. */
 export function machineNames(ids: readonly string[], machines: Machines) {
   if (ids.length > 3) return `${ids.length} machines`;
-  return ids.map((id) => machines.find((machine) => machine.id === id)?.nickname ?? 'a Machine').join(', ');
+  return ids.map((id) => nicknameOf(id, machines)).join(', ');
 }
 
 /** What each Machine with something pending will change on its next `skills sync`. */

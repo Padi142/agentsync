@@ -1,7 +1,7 @@
 import { ADD_BATCH_SIZE } from '@agentsync/contract';
 import { ORPCError, safe } from '@orpc/client';
 import { useRouter } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { rpc } from './rpc';
 
 type ActionMessage = { text: string; tone: 'success' | 'error' };
@@ -34,36 +34,40 @@ export async function addSkills(inputs: AddInput[], onProgress?: (progress: Sync
     })));
   const failed: { name: string; error: string }[] = [];
   let added = 0;
-  let stopped = null as string | null;
+  /** Why the rest can't work, once GitHub or the connection is down. */
+  let stopped: string | null = null;
   const report = () => onProgress?.({ done: added + failed.length, failed: failed.length });
+
+  const fail = (skills: AddBatch['skills'], error: string) => {
+    failed.push(...skills.map(({ name }) => ({ name, error })));
+  };
+  const stop = (error: string) => {
+    stopped = error;
+    for (const batch of queue.splice(0)) fail(batch.skills, error);
+  };
 
   const addBatch = async (batch: AddBatch) => {
     const [error, result] = await safe(rpc.skills.addMany(batch));
     if (error) {
-      failed.push(...batch.skills.map(({ name }) => ({ name, error: skillErrorText(error) })));
-      if (!(error instanceof ORPCError) || !error.defined || error.code === 'UPSTREAM_UNAVAILABLE') stopped = skillErrorText(error);
+      fail(batch.skills, skillErrorText(error));
+      if (!(error instanceof ORPCError) || !error.defined || error.code === 'UPSTREAM_UNAVAILABLE') stop(skillErrorText(error));
       return;
     }
     added += result.added.length;
     failed.push(...result.failed.map(({ name, code, reason }) => ({ name, error: failureText(code, reason) })));
     const rest = batch.skills.filter(({ name }) => result.rest.includes(name));
-    if (result.failed.some(({ code }) => code === 'UPSTREAM_UNAVAILABLE')) {
-      stopped = failureText('UPSTREAM_UNAVAILABLE');
-      failed.push(...rest.map(({ name }) => ({ name, error: stopped! })));
-    } else if (rest.length) {
-      queue.push({ repo: batch.repo, skills: rest });
-    }
+    if (result.failed.some(({ code }) => code === 'UPSTREAM_UNAVAILABLE')) stop(failureText('UPSTREAM_UNAVAILABLE'));
+    // Another batch may have stopped the queue while this one ran.
+    if (stopped) fail(rest, stopped);
+    else if (rest.length) queue.push({ repo: batch.repo, skills: rest });
   };
 
   await Promise.all(Array.from({ length: ADDS_AT_ONCE }, async () => {
-    while (queue.length && !stopped) {
-      await addBatch(queue.shift()!);
+    for (let batch = queue.shift(); batch; batch = queue.shift()) {
+      await addBatch(batch);
       report();
     }
   }));
-  // Batches still waiting weren't tried, which only happens once `stopped` is set.
-  failed.push(...queue.flatMap((batch) => batch.skills.map(({ name }) => ({ name, error: stopped! }))));
-  report();
   return { added, failed };
 }
 
@@ -115,32 +119,33 @@ export function skillErrorText(error: unknown): string {
 export function useSkillActions() {
   const router = useRouter();
   const [busy, setBusy] = useState<string | null>(null);
-  const [status, setStatus] = useState<{ text: string; tone: 'success' | 'error'; at: number } | null>(null);
-  const say = (text: string, tone: 'success' | 'error' = 'success') => setStatus({ text, tone, at: Date.now() });
-  /** `beforeReload` runs after success and before the data reloads, e.g. to fade out a row that leaves. */
-  async function run<T>(key: string, work: () => Promise<T>, done: (result: T) => string | ActionMessage, beforeReload?: () => Promise<void>): Promise<boolean> {
-    if (busy) return false;
+  // `busy` only blocks a second change once React has rendered it; this blocks it at once.
+  const running = useRef(false);
+  const [status, setStatus] = useState<ActionMessage & { at: number } | null>(null);
+  const say = (message: ActionMessage) => setStatus({ ...message, at: Date.now() });
+  async function run<T>(key: string, work: () => Promise<T>, done: (result: T) => string | ActionMessage): Promise<boolean> {
+    if (running.current) return false;
+    running.current = true;
     setBusy(key);
     try {
       const [error, result] = await safe(work());
       if (error) {
-        say(skillErrorText(error), 'error');
+        say({ text: skillErrorText(error), tone: 'error' });
         // A bulk action may have saved earlier batches before a later request failed.
         await router.invalidate({ sync: true });
         return false;
       }
-      const message = done(result as T);
-      if (typeof message === 'string') say(message);
-      else say(message.text, message.tone);
-      await beforeReload?.();
+      const message = done(result);
+      say(typeof message === 'string' ? { text: message, tone: 'success' } : message);
       // Stay busy until the page shows the new data, so the next change starts from it, not from stale state.
       await router.invalidate({ sync: true });
       return true;
     } finally {
+      running.current = false;
       setBusy(null);
     }
   }
-  return { busy, status, say, run };
+  return { busy, status, run };
 }
 
 export type SkillActions = ReturnType<typeof useSkillActions>;

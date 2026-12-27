@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { SPACE_OWNER_ROUTES, type SpaceDetail } from '@agentsync/contract';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ComponentType } from 'react';
+import { routeMocks } from './route-mocks';
 
-const { update, rotateLink } = vi.hoisted(() => ({ update: vi.fn(), rotateLink: vi.fn() }));
-vi.mock('../src/rpc', () => ({ rpc: { spaces: { update, rotateLink, delete: vi.fn() } } }));
+const { update, rotateLink, deleteFile } = vi.hoisted(() => ({ update: vi.fn(), rotateLink: vi.fn(), deleteFile: vi.fn() }));
+vi.mock('@tanstack/react-router', () => routeMocks.module);
+vi.mock('../src/rpc', () => ({ rpc: { spaces: { update, rotateLink, deleteFile, delete: vi.fn() } } }));
 
 const { extendExpiry, runSpaceAction, spaceActions } = await import('../src/components/spaces/actions');
-const { SpaceFilesSection } = await import('../src/routes/_app/spaces.$spaceId');
+const { Route, SpaceFilesSection } = await import('../src/routes/_app/spaces.$spaceId');
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = new Date('2026-11-21T12:00:00Z');
@@ -80,7 +83,7 @@ describe('SpaceFilesSection', () => {
   });
 
   it('links to the public viewer when active and still offers owner downloads', () => {
-    const { getByRole, getByTitle } = render(<SpaceFilesSection space={makeSpace('active')} removing={null} onRemove={vi.fn()} />);
+    const { getByRole, getByTitle } = render(<SpaceFilesSection space={makeSpace('active')} busy={false} onRemove={vi.fn()} />);
     expect(getByTitle('Open in the viewer').getAttribute('href')).toBe(`https://agentsync.test/s/${token}?file=reports%2Fsummary.html`);
     expect(getByRole('link', { name: 'Download reports/summary.html' }).getAttribute('href'))
       .toBe(SPACE_OWNER_ROUTES.raw('space-1', 'reports/summary.html'));
@@ -90,7 +93,7 @@ describe('SpaceFilesSection', () => {
   it('links private and expired Space files and ZIP through the owner routes', () => {
     for (const status of ['private', 'expired'] as const) {
       cleanup();
-      const { getByRole, getByTitle } = render(<SpaceFilesSection space={makeSpace(status)} removing={null} onRemove={vi.fn()} />);
+      const { getByRole, getByTitle } = render(<SpaceFilesSection space={makeSpace(status)} busy={false} onRemove={vi.fn()} />);
       expect(getByTitle('Open file').getAttribute('href')).toBe(SPACE_OWNER_ROUTES.raw('space-1', 'reports/summary.html'));
       expect(getByRole('link', { name: 'Download reports/summary.html' }).getAttribute('href'))
         .toBe(SPACE_OWNER_ROUTES.raw('space-1', 'reports/summary.html'));
@@ -99,8 +102,29 @@ describe('SpaceFilesSection', () => {
   });
 
   it('omits Download ZIP when the Space has no files', () => {
-    const { queryByRole, getByText } = render(<SpaceFilesSection space={makeSpace('private', true)} removing={null} onRemove={vi.fn()} />);
+    const { queryByRole, getByText } = render(<SpaceFilesSection space={makeSpace('private', true)} busy={false} onRemove={vi.fn()} />);
     expect(queryByRole('link', { name: 'Download ZIP' })).toBeNull();
     expect(getByText('No files yet.')).toBeTruthy();
+  });
+
+  it('runs one change at a time: no action while a file is being deleted, and the other way round', async () => {
+    routeMocks.loaderData = { ...makeSpace('active'), title: 'Report', summary: null, expiresAt: null, deleteAt: null, createdAt: now, updatedAt: now };
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const SpacePage = (Route as unknown as { options: { component: ComponentType } }).options.component;
+    render(<SpacePage />);
+    const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+    let finish!: () => void;
+
+    deleteFile.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    fireEvent.click(button('Delete reports/summary.html'));
+    expect([button('Delete').disabled, button('Make private').disabled]).toEqual([true, true]);
+    await act(async () => finish());
+    expect(screen.getByText('Deleted reports/summary.html.')).toBeTruthy();
+
+    update.mockReturnValue(new Promise<void>((resolve) => { finish = resolve; }));
+    fireEvent.click(button('Make private'));
+    expect(button('Delete reports/summary.html').disabled).toBe(true);
+    await act(async () => finish());
+    expect(button('Delete reports/summary.html').disabled).toBe(false);
   });
 });
