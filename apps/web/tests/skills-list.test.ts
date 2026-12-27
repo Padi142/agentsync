@@ -25,6 +25,13 @@ describe('the Skills list', () => {
     expect(groups[1]!.entries.map((entry) => entry.type)).toEqual(['ignored', 'found', 'skill']);
     expect(groups[0]!.entries[0]).toMatchObject({ type: 'ignored', name: 'remembered' });
   });
+
+  it('keeps a synced Skill in its list when an old exclusion still names it', () => {
+    const data = overview([skill('managed', [])]);
+    data.ignored = [{ repo: 'o/r', name: 'managed' }];
+    expect(collectionsOf(data)[0]!.entries.map((entry) => entry.type)).toContain('skill');
+  });
+
   it('puts what needs the person first, by kind: update, newer, failed, blocked, hand edited', () => {
     const entries = entriesOf(overview([
       skill('calm', [{ machineId: 'a', status: 'installed' }]),
@@ -49,6 +56,6 @@ describe('the Skills list', () => {
   it('names High and Critical verdicts in an update’s reason', () => {
     const risky = skill('risky', [], { pin: pin('2'), audits: { gen: audit('safe'), socket: null, snyk: audit('high') }, audited: true });
     const [entry] = entriesOf(overview([risky]));
-    expect(askText(entry!.asks[0]!, risky, machines)).toBe(`Update to ${sha('2').slice(0, 7)}, Snyk High`);
+    expect(askText(entry!.asks[0]!, machines)).toBe(`Update to ${sha('2').slice(0, 7)}, Snyk High`);
   });
 });

@@ -52,7 +52,7 @@ export function InsertMenu({ items, values, onInsert, disabled }: InsertProps) {
   useEffect(() => {
     if (!view) return;
     // The first item, or the condition's first control.
-    root.current?.querySelector<HTMLElement>('[role="menuitem"], .insert-popover select')?.focus();
+    root.current?.querySelector<HTMLElement>('[role="menuitem"], .insert-popover [role="combobox"]')?.focus();
     const onPointer = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setView(null);
     };

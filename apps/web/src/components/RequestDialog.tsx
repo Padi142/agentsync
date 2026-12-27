@@ -3,21 +3,20 @@ import { safe } from '@orpc/client';
 import { useEffect, useRef, useState } from 'react';
 import { rpc } from '../rpc';
 import type { SkillActions } from '../skill-actions';
-import { riskyVerdicts, shortCommit } from '../skills';
+import { isUnaudited, riskyVerdicts, shortCommit } from '../skills';
 import { Icon } from './Icon';
 import { Verdicts } from './SkillDetail';
 import { Ago } from './Time';
-
-const unaudited = ({ audits }: ProposedSkill) => !audits.gen && !audits.socket && !audits.snyk;
+import { toggleKey } from './toggle-key';
 
 /** Ticked to begin with: what can be approved, audited, and rated below High by every scanner. */
-const startsTicked = (skill: ProposedSkill) => !skill.conflict && !unaudited(skill) && !riskyVerdicts(skill.audits).length;
+const startsTicked = (skill: ProposedSkill) => !skill.conflict && !isUnaudited(skill.audits) && !riskyVerdicts(skill.audits).length;
 
 /** Why a proposed skill isn't ticked, or can't be. */
 function note(skill: ProposedSkill) {
   if (skill.conflict === 'added') return 'Already added';
   if (skill.conflict === 'taken') return 'Name in use';
-  if (unaudited(skill)) return 'Not audited';
+  if (isUnaudited(skill.audits)) return 'Not audited';
   return '';
 }
 
@@ -38,12 +37,16 @@ export function RequestDialog({ requestId, overview, actions, onClose }: {
   const [request, setRequest] = useState<SkillRequest | 'missing' | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [assignment, setAssignment] = useState<SkillAssignment>({ to: 'all' });
+  /** The last decision here failed: say why in the dialog, not only on the page behind it. */
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (!requestId) { dialog.current?.close(); return; }
-    dialog.current?.showModal();
+    // Going from one request to another leaves the dialog open, where `showModal` throws in some browsers.
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
     let live = true;
     setRequest(null);
+    setFailed(false);
     void safe(rpc.skills.getRequest({ requestId })).then(([error, found]) => {
       if (!live) return;
       if (error) return setRequest('missing');
@@ -58,14 +61,10 @@ export function RequestDialog({ requestId, overview, actions, onClose }: {
   const open = request && request !== 'missing' && request.status === 'open' ? request : null;
   const picked = open?.skills.filter((skill) => selected.has(skill.name)) ?? [];
   const chosen = assignment.to === 'chosen' ? assignment.machineIds : [];
-  const toggle = (name: string) => setSelected((current) => {
-    const next = new Set(current);
-    if (next.has(name)) next.delete(name); else next.add(name);
-    return next;
-  });
 
   const decide = async (approve: boolean) => {
     if (!open) return;
+    setFailed(false);
     const ok = await actions.run(`request:${open.id}`,
       () => approve
         ? rpc.skills.approveRequest({ requestId: open.id, names: picked.map((skill) => skill.name), assignment })
@@ -74,6 +73,7 @@ export function RequestDialog({ requestId, overview, actions, onClose }: {
         ? `${decided.added.length} ${decided.added.length === 1 ? 'skill' : 'skills'} added. ${open.machine.nickname} installs ${decided.added.length === 1 ? 'it' : 'them'} now if it’s still waiting.`
         : `Request from ${open.machine.nickname} rejected.`);
     if (ok) onClose();
+    else setFailed(true);
   };
 
   return <dialog ref={dialog} className="sk-dialog sk-collection-dialog" aria-label="Skill Request" onClose={onClose}
@@ -90,7 +90,7 @@ export function RequestDialog({ requestId, overview, actions, onClose }: {
           <ul className="sk-collection-options">{request.skills.map((skill) => {
             const blocked = !!skill.conflict;
             return <li key={skill.name}><label>
-              <input type="checkbox" className="sk-checkbox" checked={!blocked && selected.has(skill.name)} disabled={busy || blocked} onChange={() => toggle(skill.name)} />
+              <input type="checkbox" className="sk-checkbox" checked={!blocked && selected.has(skill.name)} disabled={busy || blocked} onChange={() => setSelected((current) => toggleKey(current, skill.name))} />
               <span><strong>{skill.name} <code className="sk-src">{shortCommit(skill.pin.commit)}</code></strong><Verdicts audits={skill.audits} /></span>
               <span className="sk-option-state" data-added={skill.conflict === 'added' || undefined}>{note(skill)}</span>
             </label></li>;
@@ -111,11 +111,12 @@ export function RequestDialog({ requestId, overview, actions, onClose }: {
     <div className="sk-collection-dialog-footer">
       {open ? <>
         <button type="button" className="sk-text-button" disabled={busy} onClick={() => decide(false)}>Reject</button>
-        <button type="button" className={`button${picked.some((skill) => riskyVerdicts(skill.audits).length || unaudited(skill)) ? ' secondary' : ''}`}
+        <button type="button" className={`button${picked.some((skill) => riskyVerdicts(skill.audits).length || isUnaudited(skill.audits)) ? ' secondary' : ''}`}
           disabled={busy || !picked.length} onClick={() => decide(true)}>
           {actions.busy === `request:${open.id}` ? 'Saving…' : `Approve ${picked.length} ${picked.length === 1 ? 'skill' : 'skills'}`}
         </button>
       </> : <><span /><button type="button" className="button secondary" onClick={onClose}>Close</button></>}
     </div>
+    {failed && actions.status?.tone === 'error' ? <p className="sk-dialog-error" role="alert">{actions.status.text}</p> : null}
   </dialog>;
 }

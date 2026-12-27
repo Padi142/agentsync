@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { openRoute } from './route-mocks';
 
 // The real router and routes, signed in.
 vi.mock('../src/rpc', () => ({
@@ -12,17 +12,14 @@ vi.mock('../src/rpc', () => ({
     machines: { list: vi.fn(async () => []) },
   },
 }));
+// The tracker sends from a timer that can outlive the page.
+vi.mock('../src/analytics', () => ({ Analytics: () => null, useIdentify: () => {} }));
 const copied = vi.hoisted(() => [] as string[]);
 vi.mock('../src/copy', () => ({ copyText: vi.fn(async (text: string) => { copied.push(text); return true; }) }));
 const { routeTree } = await import('../src/routeTree.gen');
 const { defaultInstallDir, setInstallDir } = await import('../src/commands');
 
-async function open(path: string) {
-  const router = createRouter({ routeTree, context: { user: null }, history: createMemoryHistory({ initialEntries: [path] }) });
-  await act(async () => { render(<RouterProvider router={router} />); });
-  await act(() => router.load());
-  return router;
-}
+const open = (path: string) => openRoute(routeTree, path);
 
 afterEach(() => {
   cleanup();
@@ -37,6 +34,7 @@ describe('Setup page', () => {
     expect(prompt.textContent).toContain(`agentsync init --yes --json --no-wait --server ${origin}`);
     expect(prompt.textContent).not.toContain('<SERVER_URL>');
     expect(screen.getAllByRole('button', { name: /^Copy/ })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Copy agent setup prompt' }).textContent).toContain('Copy');
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy install command' }));
     expect(copied.at(-1)).toBe(`git clone https://github.com/Padi142/agentsync.git ~/agentsync && cd ~/agentsync && pnpm install && pnpm build && (cd packages/cli && npm link) && agentsync init --server ${origin}`);

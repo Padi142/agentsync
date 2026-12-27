@@ -1,17 +1,19 @@
 import { diffComm } from 'node-diff3';
 
-type Region = { common: string[] } | { buffer1: string[]; buffer2: string[] };
 type Row = { sign: ' ' | '-' | '+'; line: string } | { folded: number };
 
 /** Unchanged lines shown around each change; longer unchanged runs are folded. */
 const CONTEXT = 3;
 
+/** The lines of `text`: none when it's empty, as an absent side of a diff is. */
+const linesOf = (text: string) => (text ? text.split('\n') : []);
+
 /** A line diff from `before` to `after`: removed lines, then added lines, between unchanged ones. */
 export function Diff({ before, after }: { before: string; after: string }) {
   if (before === after) return <p className="no-changes">No changes.</p>;
-  const regions = diffComm(before.split('\n'), after.split('\n')) as Region[];
+  const regions = diffComm(linesOf(before), linesOf(after));
   const rows = regions.flatMap((region, i): Row[] => {
-    if (!('common' in region)) {
+    if (!region.common) {
       return [
         ...region.buffer1.map((line) => ({ sign: '-' as const, line })),
         ...region.buffer2.map((line) => ({ sign: '+' as const, line })),
@@ -31,7 +33,7 @@ export function Diff({ before, after }: { before: string; after: string }) {
   return (
     <pre className="diff">
       {rows.map((row, i) => 'folded' in row
-        ? <div key={i} className="folded">⋯ {row.folded} unchanged {row.folded === 1 ? 'line' : 'lines'}</div>
+        ? <div key={i} className="folded">⋯ {row.folded} unchanged lines</div>
         : (
           <div key={i} className={row.sign === '-' ? 'removed' : row.sign === '+' ? 'added' : undefined}>
             <span className="diff-sign" aria-hidden="true">{row.sign}</span>

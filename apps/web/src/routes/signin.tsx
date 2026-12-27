@@ -136,7 +136,7 @@ function Demo() {
   const [index, setIndex] = useState(0);
   // It shows each Machine in turn until you pick one.
   const [auto, setAuto] = useState(true);
-  const machine = MACHINES[index]!;
+  const machine = MACHINES[index];
   const result = renderMarked(TEMPLATE, {
     variables: { editor: machine.editor },
     builtins: { machine: { nickname: machine.nickname, hostname: machine.nickname, os: machine.os }, agent: machine.agent },

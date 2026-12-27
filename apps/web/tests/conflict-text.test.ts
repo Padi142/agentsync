@@ -21,6 +21,19 @@ describe('conflictHunks', () => {
       edit: { label: 'edit from revision 2', lines: ['Use spaces.', 'Two of them.'] },
     }]);
   });
+
+  it('reads Windows line endings, and picking a side keeps them', () => {
+    const crlf = marked.replaceAll('\n', '\r\n');
+    const [hunk] = conflictHunks(crlf);
+    expect(hunk).toMatchObject({ firstLine: 2, lastLine: 7, current: { label: 'Template revision 3' }, edit: { label: 'edit from revision 2' } });
+    expect(pickSide(crlf, hunk, 'current')).toBe('# Rules\r\nUse tabs.\r\nBe brief.');
+  });
+
+  it('takes only markers of exactly 7 characters, as the check before saving does', () => {
+    expect(conflictHunks('<<<<<<<< a\nx\n=======\ny\n>>>>>>>> b')).toEqual([]);
+    const [hunk] = conflictHunks('<<<<<<< a\nx\n=======\n>>>>>>>> quoted\n>>>>>>> b');
+    expect(hunk.edit).toEqual({ label: 'b', lines: ['>>>>>>>> quoted'] });
+  });
 });
 
 describe('pickSide', () => {

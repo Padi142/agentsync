@@ -3,8 +3,9 @@ import { safe } from '@orpc/client';
 import { useEffect, useState } from 'react';
 import { rpc } from '../rpc';
 import type { SkillActions } from '../skill-actions';
-import { describeState, isAssigned, RISK_NAMES, riskyVerdicts, SCANNERS, shortCommit, shortDate } from '../skills';
+import { describeState, isAssigned, nicknameOf, RISK_NAMES, SCANNERS, shortCommit, shortDate } from '../skills';
 import { Command } from './Copy';
+import { NotOnButton, UpdateButton, UseEverywhereButton } from './SkillFixes';
 import { Ago } from './Time';
 
 const MOVES = { added: 'Added', manual: 'Updated', automatic: 'Auto-approved' } as const;
@@ -49,13 +50,10 @@ export function SkillDetail({ skill, overview, actions }: { skill: Skill; overvi
     return () => { live = false; };
   }, [skill.id, pinCommit, updateCommit]);
 
-  const nickname = (id: string) => overview.machines.find((machine) => machine.id === id)?.nickname ?? 'a Machine';
   // Chosen stays chosen even with every Machine ticked: only "All Machines" also covers Machines registered later.
   const assign = (machineIds: string[], message: string) =>
     run(`assign:${skill.id}`, () => rpc.skills.assign({ skillId: skill.id, assignment: { to: 'chosen', machineIds } }), () => message);
   const chosenIds = overview.machines.filter((machine) => isAssigned(skill, machine.id)).map((machine) => machine.id);
-  const notOn = (machineId: string) => assign(chosenIds.filter((id) => id !== machineId), `${skill.name} comes off ${nickname(machineId)} on its next skills sync`);
-  const risky = skill.update ? riskyVerdicts(skill.update.audits) : [];
 
   return (
     <div className="sk-detail appear">
@@ -75,34 +73,28 @@ export function SkillDetail({ skill, overview, actions }: { skill: Skill; overvi
         </div>
         <ul className="sk-machines">
           {skill.machines.map((state) => {
-            const machine = overview.machines.find((m) => m.id === state.machineId);
+            const nickname = nicknameOf(state.machineId, overview.machines);
             const shown = describeState(skill, state);
             const assigned = isAssigned(skill, state.machineId);
             return (
               <li key={state.machineId} data-check={chosen || undefined}>
                 {chosen ? (
-                  <input type="checkbox" checked={assigned} disabled={!!busy} aria-label={`Set for ${machine?.nickname}`}
+                  <input type="checkbox" checked={assigned} disabled={!!busy} aria-label={`Set for ${nickname}`}
                     onChange={() => assign(
                       assigned ? chosenIds.filter((id) => id !== state.machineId) : [...chosenIds, state.machineId],
-                      assigned ? `${skill.name} comes off ${machine?.nickname} on its next skills sync` : `${skill.name} set for ${machine?.nickname}`,
+                      assigned ? `${skill.name} comes off ${nickname} on its next skills sync` : `${skill.name} set for ${nickname}`,
                     )} />
                 ) : null}
                 <span className="sk-dot" data-state={shown.dot} aria-hidden="true" />
                 <span className="sk-machine-label">
-                  <span>{machine?.nickname} <span className="muted">· {shown.label}</span></span>
+                  <span>{nickname} <span className="muted">· {shown.label}</span></span>
                   {shown.detail ? <small>{shown.detail}</small> : null}
                 </span>
                 <span className="sk-machine-fix">
                   {state.status === 'newer' ? (
-                    <button type="button" className="button small secondary" disabled={!!busy}
-                      onClick={() => run(`update:${skill.id}`, () => rpc.skills.update({ skillId: skill.id, commit: state.commit }),
-                        () => `${skill.name} pinned to ${shortCommit(state.commit)} on every Machine`)}>
-                      Use everywhere
-                    </button>
+                    <UseEverywhereButton skill={skill} commit={state.commit} actions={actions} />
                   ) : state.status === 'blocked' ? (
-                    <button type="button" className="button small secondary" disabled={!!busy} onClick={() => notOn(state.machineId)}>
-                      Not on {machine?.nickname}
-                    </button>
+                    <NotOnButton skill={skill} machineId={state.machineId} machines={overview.machines} actions={actions} />
                   ) : state.status === 'failed' ? (
                     <Command command="agentsync skills sync" />
                   ) : state.status === 'drifted' ? (
@@ -139,11 +131,7 @@ export function SkillDetail({ skill, overview, actions }: { skill: Skill; overvi
               </ul>
             )}
             <div>
-              <button type="button" className={`button small${risky.length ? ' secondary' : ''}`} disabled={!!busy}
-                onClick={() => run(`update:${skill.id}`, () => rpc.skills.update({ skillId: skill.id, commit: skill.update!.pin.commit }),
-                  () => `${skill.name} pinned to ${shortCommit(skill.update!.pin.commit)}`)}>
-                {busy === `update:${skill.id}` ? 'Updating…' : risky.length ? 'Update anyway' : 'Update'}
-              </button>
+              <UpdateButton skill={skill} update={skill.update} actions={actions} />
             </div>
           </section>
         ) : null}

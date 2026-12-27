@@ -1,9 +1,9 @@
 import type { Machine } from '@agentsync/contract';
 import { BUILTIN_VARIABLES, validate, type TemplateError } from '@agentsync/template';
+import { track } from '@databuddy/sdk';
 import { isDefinedError, safe } from '@orpc/client';
 import { createFileRoute, Link, useBlocker, useRouter } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
-import { track } from '../../analytics';
 import { CodeEditor, type EditorHandle, type LineMark } from '../../components/CodeEditor';
 import { CopyButton } from '../../components/Copy';
 import { InstallCommand } from '../../components/InstallDir';
@@ -55,7 +55,7 @@ function TemplateEditor() {
   const lastValid = useRef('');
   if (!error) lastValid.current = text;
   const result = renderMarked(error ? lastValid.current : text, {
-    variables: example ? {} : variables[index] ?? {},
+    variables: variables[index] ?? {},
     builtins: { machine: { hostname: machine.hostname, nickname: machine.nickname, os: machine.os }, agent },
   });
   const warnings = example || error ? [] : result.warnings;
