@@ -175,8 +175,9 @@ export const skillRepoSchema = z.object({
 
 /**
  * The exact version a Skill installs. `treeSha` is GitHub's tree for the folder at `commit` (what the
- * `skills` lock records); `installedHash` is the git tree hash of what `skills` writes to disk, which
- * differs when it leaves files out (`SKILL_COPY_EXCLUDES`). Skill Drift compares a folder to `installedHash`.
+ * `skills` lock records); `installedHash` is the git tree hash of what `skills` writes to disk, without
+ * excluded files (`SKILL_COPY_EXCLUDES`) and with regular file modes normalized to `100644` so it matches
+ * across OSes including Windows. Skill Drift compares a folder to `installedHash`.
  */
 export const pinSchema = z.object({
   commit: gitShaSchema,
@@ -680,6 +681,70 @@ export const SPACE_ACCOUNT_ROUTES = {
   spaces: '/api/spaces',
 } as const;
 
+/** URI-encodes each segment of a Space file path, keeping the slashes between them. */
+const encodeSegments = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+
+/** Known Space file extensions mapped to their canonical `Content-Type` header value. */
+export const SPACE_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  html: 'text/html; charset=utf-8',
+  htm: 'text/html; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  markdown: 'text/markdown; charset=utf-8',
+  txt: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  csv: 'text/csv; charset=utf-8',
+  tsv: 'text/tab-separated-values; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  mjs: 'text/javascript; charset=utf-8',
+  ts: 'text/plain; charset=utf-8',
+  tsx: 'text/plain; charset=utf-8',
+  jsx: 'text/plain; charset=utf-8',
+  py: 'text/plain; charset=utf-8',
+  rs: 'text/plain; charset=utf-8',
+  go: 'text/plain; charset=utf-8',
+  sh: 'text/plain; charset=utf-8',
+  sql: 'text/plain; charset=utf-8',
+  toml: 'text/plain; charset=utf-8',
+  yaml: 'text/yaml; charset=utf-8',
+  yml: 'text/yaml; charset=utf-8',
+  json: 'application/json',
+  xml: 'application/xml',
+  svg: 'image/svg+xml',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  avif: 'image/avif',
+  ico: 'image/x-icon',
+  pdf: 'application/pdf',
+  woff: 'font/woff',
+  woff2: 'font/woff2',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  mp4: 'video/mp4',
+  webm: 'video/webm',
+  wasm: 'application/wasm',
+  zip: 'application/zip',
+  apk: 'application/vnd.android.package-archive',
+};
+
+/** The lowercased extension of a Space path's file name (`md` for `docs/a.MD`), or `''` without a dot in the name. */
+export function spaceExtensionOf(path: string): string {
+  const name = path.slice(path.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot < 0 ? '' : name.slice(dot + 1).toLowerCase();
+}
+
+/** The canonical `Content-Type` for a Space path's extension, or `undefined` when the extension is unknown. */
+export function spaceContentTypeForExtension(path: string): string | undefined {
+  const extension = spaceExtensionOf(path);
+  return Object.hasOwn(SPACE_CONTENT_TYPES, extension) ? SPACE_CONTENT_TYPES[extension] : undefined;
+}
+
 /**
  * The writer routes. Each takes `Authorization: Bearer <token>`: the Space's Write Token, or an Agent Key or
  * Machine token of the Space's owner, so any of the owner's agents can change it. Never a cookie.
@@ -700,7 +765,7 @@ export const SPACE_WRITER_ROUTES = {
    * each segment is URI-encoded.
    */
   file: (spaceId: string, path: string) =>
-    `/api/spaces/${encodeURIComponent(spaceId)}/files/${path.split('/').map(encodeURIComponent).join('/')}`,
+    `/api/spaces/${encodeURIComponent(spaceId)}/files/${encodeSegments(path)}`,
   /** `POST` with `spaceUploadStartSchema` → `spaceUploadSchema`. Fails now if the file can't fit. */
   uploads: (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/uploads`,
   /** `DELETE` → 204: abort the upload, also when it is already gone. */
@@ -720,7 +785,7 @@ export const SPACE_PUBLIC_ROUTES = {
   space: (shareToken: string) => `/s/${shareToken}`,
   markdown: (shareToken: string) => `/s/${shareToken}.md`,
   json: (shareToken: string) => `/s/${shareToken}.json`,
-  raw: (shareToken: string, path: string) => `/s/${shareToken}/raw/${path.split('/').map(encodeURIComponent).join('/')}`,
+  raw: (shareToken: string, path: string) => `/s/${shareToken}/raw/${encodeSegments(path)}`,
   zip: (shareToken: string) => `/s/${shareToken}/download.zip`,
   ws: (shareToken: string) => `/s/${shareToken}/ws`,
 } as const;
@@ -731,7 +796,7 @@ export const SPACE_PUBLIC_ROUTES = {
  */
 export const SPACE_OWNER_ROUTES = {
   raw: (spaceId: string, path: string) =>
-    `/api/owner/spaces/${encodeURIComponent(spaceId)}/raw/${path.split('/').map(encodeURIComponent).join('/')}`,
+    `/api/owner/spaces/${encodeURIComponent(spaceId)}/raw/${encodeSegments(path)}`,
   zip: (spaceId: string) => `/api/owner/spaces/${encodeURIComponent(spaceId)}/download.zip`,
 } as const;
 
@@ -1055,10 +1120,6 @@ const skills = {
 
 const spaceIdInput = z.object({ spaceId: id });
 
-/**
- * A Machine creates a Space; owner management (listing, private, rotating) is the signed-in browser's at
- * `/spaces`. Writing files is on `SPACE_WRITER_ROUTES`, with the Write Token or the owner's Machine token.
- */
 const spaces = {
   /** Create an empty Space owned by the Machine's user. Returns the Write Token once. */
   create: machineProcedure
