@@ -1,5 +1,5 @@
 import { parseShareUrl, SPACE_PUBLIC_ROUTES, type PublicSpace } from '@agentsync/contract';
-import { isTextType, mimeEssence } from './content-type';
+import { extensionOf, isTextType, mimeEssence } from './content-type';
 
 /** Markdown and HTML files up to this size are read for their outline. */
 const OUTLINE_MAX_BYTES = 256 * 1024;
@@ -33,7 +33,7 @@ function markdownOutline(text: string): string[] {
     if (end > 0) {
       for (const line of lines.slice(1, end)) {
         const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-        if (match) outline.push(`${match[1]}: ${truncate(match[2]!.trim() || '…', 100)}`);
+        if (match) outline.push(`${match[1]}: ${truncate(match[2].trim() || '…', 100)}`);
       }
       start = end + 1;
     }
@@ -52,7 +52,7 @@ function markdownOutline(text: string): string[] {
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'", apos: "'", nbsp: ' ' };
-const htmlText = (html: string) => html.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, name: string) => ENTITIES[name]!)
+const htmlText = (html: string) => html.replace(/<[^>]*>/g, '').replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, name: string) => ENTITIES[name])
   .replace(/\s+/g, ' ').trim();
 
 /** The `<title>` and `<h1>`–`<h6>` of an HTML file, as Markdown headings. */
@@ -60,9 +60,9 @@ function htmlOutline(html: string): string[] {
   const visible = html.replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, '');
   const outline: string[] = [];
   const title = visible.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i);
-  if (title && htmlText(title[1]!)) outline.push(`title: ${htmlText(title[1]!)}`);
+  if (title && htmlText(title[1])) outline.push(`title: ${htmlText(title[1])}`);
   for (const match of visible.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)) {
-    const text = htmlText(match[2]!);
+    const text = htmlText(match[2]);
     if (text) outline.push(`${'#'.repeat(Number(match[1]))} ${text}`);
   }
   return outline;
@@ -105,7 +105,7 @@ export async function spaceDigest(space: PublicSpace, readText: (path: string) =
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, toRead.length) }, async () => {
     while (next < toRead.length) {
-      const file = toRead[next++]!;
+      const file = toRead[next++];
       const text = await readText(file.path);
       if (text !== null) contents.set(file.path, text);
     }
@@ -165,8 +165,9 @@ export async function spaceDigest(space: PublicSpace, readText: (path: string) =
       const text = contents.get(file.path);
       if (text === undefined) continue;
       const fence = fenceFor(text);
-      const extension = file.path.split('.').pop()?.toLowerCase() ?? '';
-      out.push('', `### ${file.path}`, '', `${fence}${LANGUAGES[extension] ?? ''}`, text.replace(/\n$/, ''), fence);
+      const extension = extensionOf(file.path);
+      const language = Object.hasOwn(LANGUAGES, extension) ? LANGUAGES[extension] : '';
+      out.push('', `### ${file.path}`, '', `${fence}${language}`, text.replace(/\n$/, ''), fence);
     }
   }
   return `${out.join('\n')}\n`;

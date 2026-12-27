@@ -21,9 +21,9 @@ const CRC_TABLE = (() => {
 })();
 
 /** Continue a CRC-32 over `bytes`. Start from `0`. An indexed loop: `for…of` is ~8x slower, which a 500 MB file feels. */
-export function crc32(bytes: Uint8Array, crc = 0) {
+function crc32(bytes: Uint8Array, crc = 0) {
   let c = ~crc >>> 0;
-  for (let i = 0, n = bytes.length; i < n; i++) c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8);
+  for (let i = 0, n = bytes.length; i < n; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return ~c >>> 0;
 }
 
@@ -76,7 +76,14 @@ export function zipStream<E extends ZipEntry>(
         [4, 0x04034b50], [2, 20], [2, FLAGS], [2, 0], [2, time], [2, date],
         [4, 0], [4, 0], [4, 0], [2, name.byteLength], [2, 0],
       ], name);
-      yield local;
+      let reading = false;
+      try {
+        yield local;
+        reading = true;
+      } finally {
+        // Cancelled before the loop below took over `body`; from there on the loop cancels it.
+        if (!reading) await body.cancel();
+      }
       offset += local.byteLength;
       let crc = 0;
       let size = 0;

@@ -14,7 +14,7 @@ export interface MachineSkillFacts {
   /** The folder of this name in the Machine's last scan, if any. */
   scanned: ScannedSkill | undefined;
   /** What the Machine's last `skills sync` did with this name, and when. */
-  result: Pick<SkillSyncResult, 'name' | 'commit' | 'status' | 'error'> | undefined;
+  result: SkillSyncResult | undefined;
   syncedAt: Date | null;
 }
 

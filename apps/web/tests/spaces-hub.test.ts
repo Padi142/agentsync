@@ -6,7 +6,8 @@ import { HUB_STATE_HEADER, type HubState } from '../src/spaces/hub-protocol';
 
 /**
  * The real `SpaceHub` in workerd. A small Worker in front of it forwards upgrades with the `HubState` from
- * the query string, where the app's Worker takes it from D1, and turns `POST /rpc/<method>` into RPC calls.
+ * the query string, where the app's Worker takes it from D1, and turns `POST /rpc/<method>` into RPC calls
+ * (`alarmAt` is added here to look at the alarm).
  * (The compatibility date is the newest the installed workerd knows.)
  */
 let mf: Miniflare;
@@ -21,7 +22,10 @@ beforeAll(async () => {
     compatibilityDate: '2026-08-01',
     modules: [
       { type: 'ESModule', path: 'worker.js', contents: `
-        export { SpaceHub } from './hub.js';
+        import { SpaceHub as RealHub } from './hub.js';
+        export class SpaceHub extends RealHub {
+          alarmAt() { return this.ctx.storage.getAlarm(); }
+        }
         export default {
           async fetch(request, env) {
             const url = new URL(request.url);
@@ -131,4 +135,30 @@ it('refuses every upgrade once the Space is deleted', async () => {
   await rpc('deleted', 'close', 'deleted', 2);
   expect(await viewer.closed).toBe('deleted');
   expect(await upgradeStatus('deleted', state('t', 99))).toBe(409);
+});
+
+it('ignores a late close once newer state has reopened the Space', async () => {
+  const viewer = await connect('reopened', state('t', 1));
+  await rpc('reopened', 'broadcast', event, state('t', 3));
+  await rpc('reopened', 'close', 'private', 2);
+  await rpc('reopened', 'broadcast', event, state('t', 3));
+  await settle();
+  expect(viewer.messages).toEqual([event, event]);
+  expect(await upgradeStatus('reopened', state('t', 3))).toBe(101);
+});
+
+it('closes on the same version as the state it holds', async () => {
+  const viewer = await connect('same-version', state('t', 1));
+  await rpc('same-version', 'close', 'private', 1);
+  expect(await viewer.closed).toBe('private');
+  expect(await upgradeStatus('same-version', state('t', 1))).toBe(409);
+});
+
+it('stays deleted, with its clean-up alarm, whatever close comes later', async () => {
+  await rpc('gone', 'close', 'deleted', 2);
+  const alarm = await (await rpc('gone', 'alarmAt')).json();
+  expect(alarm).toBeGreaterThan(Date.now());
+  for (const version of [1, 3]) await rpc('gone', 'close', 'private', version);
+  expect(await (await rpc('gone', 'alarmAt')).json()).toBe(alarm);
+  expect(await upgradeStatus('gone', state('t', 99))).toBe(409);
 });

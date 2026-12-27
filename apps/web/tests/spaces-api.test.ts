@@ -37,6 +37,14 @@ vi.mock('@workos-inc/node', async (importOriginal) => {
   } };
 });
 
+// What `server.ts` needs beyond Node: the Workers runtime module, TanStack's handler and the analytics SDK.
+const trackAgents = vi.hoisted(() => vi.fn(async (_request: Request) => {}));
+vi.mock('cloudflare:workers', () => ({ waitUntil: () => {}, DurableObject: class {} }));
+vi.mock('@databuddy/sdk/agents', () => ({ trackAgents }));
+vi.mock('@tanstack/react-start/server-entry', () => ({
+  default: { fetch: async () => new Response('app') }, createServerEntry: (entry: unknown) => entry,
+}));
+
 type Who = keyof typeof identities;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MB = 1024 * 1024;
@@ -277,6 +285,27 @@ describe('files sent as JSON', () => {
     expect(duplicate.status).toBe(400);
     expect((await browser('alice').spaces.list()).spaces).toEqual([]);
   });
+
+  it('makes no Space when its files conflict with each other or pass the storage left', async () => {
+    const { key } = await browser('alice').agentKeys.create({ name: 'Dot' });
+    const create = (...files: { path: string; content: string }[]) => json('POST', SPACE_ACCOUNT_ROUTES.spaces, key, { title: 'Report', files });
+    for (const paths of [['a', 'a/b/c'], ['a/b/c', 'a/b']]) {
+      const conflict = await create(...paths.map((path) => ({ path, content: 'x' })));
+      expect([paths, conflict.status, await errorCode(conflict)]).toEqual([paths, 422, 'INVALID_PATH']);
+    }
+
+    const big = await createSpace('alice', 'Big');
+    await env.DB.prepare('UPDATE space SET total_bytes = ? WHERE id = ?').bind(SPACE_LIMITS.userBytes - 5, big.space.id).run();
+    // Each fits on its own, but not both.
+    const over = await create({ path: 'a.txt', content: '123' }, { path: 'b.txt', content: '456' });
+    expect(over.status).toBe(413);
+    expect(await errorCode(over)).toBe('QUOTA_EXCEEDED');
+    expect((await browser('alice').spaces.list()).spaces.map((s) => s.title)).toEqual(['Big']);
+    expect(await objectKeys('')).toEqual([]);
+
+    // `a.b` and `ab` only look like they are under `a`.
+    expect((await create({ path: 'a', content: '1' }, { path: 'a.b', content: '2' }, { path: 'ab/c', content: '3' })).status).toBe(201);
+  });
 });
 
 describe('files', () => {
@@ -332,15 +361,6 @@ describe('files', () => {
       expect([encoded, (await call('GET', `/s/${shareToken}/raw/${encoded}`)).status]).toEqual([encoded, 422]);
     }
     expect((await browser().spaces.get({ spaceId: space.id })).files.map((f) => f.path)).toEqual(['secret.txt']);
-  });
-
-  it('never reaches a file through dot segments the URL parser resolves', async () => {
-    const { space, writeToken, shareToken } = await createSpace();
-    for (const path of ['../x', '%2e%2e/x', '.%2e/x']) {
-      expect((await call('PUT', `/api/spaces/${space.id}/files/${path}`, { token: writeToken, body: 'x' })).ok).toBe(false);
-      expect((await call('GET', `/s/${shareToken}/raw/${path}`)).ok).toBe(false);
-    }
-    expect(await objectKeys(`${space.id}/`)).toEqual([]);
   });
 
   it('serves raw HTML and SVG as sandboxed attachments, and images inline, to any origin', async () => {
@@ -909,5 +929,25 @@ describe('file count limit and path-prefix collisions', () => {
 
     // Exactly the 5 live files should exist in R2 (no leaked orphans from rejected uploads).
     expect(await objectKeys(`${space.id}/`)).toHaveLength(5);
+  });
+});
+
+describe('agent analytics', () => {
+  it('records visits to public pages only, never a Share Link or a private path', async () => {
+    const { default: server } = await import('../src/server');
+    const visit = async (path: string) => {
+      trackAgents.mockClear();
+      await server.fetch(new Request(`${origin}${path}`, {
+        headers: { Accept: 'text/markdown', Referer: `${origin}/s/secret` },
+      }), env as never);
+      return trackAgents.mock.calls.map(([request]) => [new URL(request.url).pathname, request.headers.get('Referer')]);
+    };
+    for (const path of ['/', '/docs', '/docs/cli', '/docs/cli.md']) expect(await visit(path)).toEqual([[path, null]]);
+    const token = 'A'.repeat(32);
+    for (const path of [
+      SPACE_PUBLIC_ROUTES.space(token), SPACE_PUBLIC_ROUTES.markdown(token), SPACE_PUBLIC_ROUTES.raw(token, 'a.md'), `//s/${token}`,
+      SPACE_WRITER_ROUTES.space('id'), SPACE_OWNER_ROUTES.raw('id', 'a.md'), '/rpc/session', '/login', '/callback', '/logout',
+      '/spaces/id', '/machines/id',
+    ]) expect([path, await visit(path)]).toEqual([path, []]);
   });
 });

@@ -1,11 +1,11 @@
-import type { Audit, Audits, SkillSearchResult } from '@agentsync/contract';
-import { auditRiskSchema } from '@agentsync/contract';
+import { auditRiskSchema, type Audits, type SkillSearchResult } from '@agentsync/contract';
 import { z } from 'zod';
 import { UpstreamError } from './github';
 
 const TIMEOUT_MS = 8000;
 
-async function get(url: string): Promise<unknown> {
+/** GET `url` as JSON of the shape `schema`; anything else skills.sh answers is an `UpstreamError`. */
+async function get<S extends z.ZodType>(url: string, schema: S): Promise<z.output<S>> {
   let response: Response;
   try {
     response = await fetch(url, { headers: { 'user-agent': 'agentsync' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -13,19 +13,20 @@ async function get(url: string): Promise<unknown> {
     throw new UpstreamError(`skills.sh did not answer: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (!response.ok) throw new UpstreamError(`skills.sh answered ${response.status}.`);
-  return await (response.json() as Promise<unknown>).catch((error: unknown) => {
+  const body = await (response.json() as Promise<unknown>).catch((error: unknown) => {
     throw new UpstreamError(`skills.sh did not answer: ${error instanceof Error ? error.message : String(error)}`);
   });
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new UpstreamError(`skills.sh answered something unexpected: ${parsed.error.message}`);
+  return parsed.data;
 }
 
 const searchResponse = z.object({
   skills: z.array(z.object({ source: z.string(), name: z.string(), installs: z.number().int().min(0).catch(0) })),
 });
 
-/** Search skills.sh by text. */
 export async function searchSkills(query: string): Promise<SkillSearchResult[]> {
-  const body = searchResponse.parse(await get(`https://skills.sh/api/search?${new URLSearchParams({ q: query, limit: '20' })}`));
-  return body.skills.map(({ source, name, installs }) => ({ source, name, installs }));
+  return (await get(`https://skills.sh/api/search?${new URLSearchParams({ q: query, limit: '20' })}`, searchResponse)).skills;
 }
 
 const verdict = z.object({ risk: auditRiskSchema, analyzedAt: z.coerce.date() }).nullable().catch(null);
@@ -42,10 +43,9 @@ const noAudits: Audits = { gen: null, socket: null, snyk: null };
  */
 export async function fetchAudits(fullName: string, names: string[]): Promise<Map<string, Audits>> {
   const query = new URLSearchParams({ source: fullName, skills: names.join(',') });
-  const body = auditResponse.parse(await get(`https://www.skills.sh/tele/audit?${query}`));
-  const pick = (audit: Audit | null | undefined) => (audit ? { risk: audit.risk, analyzedAt: audit.analyzedAt } : null);
+  const body = await get(`https://www.skills.sh/tele/audit?${query}`, auditResponse);
   return new Map(names.map((name) => {
     const entry = body[name];
-    return [name, entry ? { gen: pick(entry.ath), socket: pick(entry.socket), snyk: pick(entry.snyk) } : noAudits];
+    return [name, entry ? { gen: entry.ath ?? null, socket: entry.socket ?? null, snyk: entry.snyk ?? null } : noAudits];
   }));
 }

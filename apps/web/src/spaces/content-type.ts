@@ -1,61 +1,18 @@
+import { spaceContentTypeForExtension, spaceExtensionOf } from '@agentsync/contract';
+
 /**
  * Content types of Space files: what to store when an upload names none, which are text
  * (for the Markdown digest), and which are safe to show inline from `/s/<token>/raw/*`.
  */
-
-const BY_EXTENSION: Record<string, string> = {
-  html: 'text/html; charset=utf-8',
-  htm: 'text/html; charset=utf-8',
-  md: 'text/markdown; charset=utf-8',
-  markdown: 'text/markdown; charset=utf-8',
-  txt: 'text/plain; charset=utf-8',
-  log: 'text/plain; charset=utf-8',
-  csv: 'text/csv; charset=utf-8',
-  tsv: 'text/tab-separated-values; charset=utf-8',
-  css: 'text/css; charset=utf-8',
-  js: 'text/javascript; charset=utf-8',
-  mjs: 'text/javascript; charset=utf-8',
-  ts: 'text/plain; charset=utf-8',
-  tsx: 'text/plain; charset=utf-8',
-  jsx: 'text/plain; charset=utf-8',
-  py: 'text/plain; charset=utf-8',
-  rs: 'text/plain; charset=utf-8',
-  go: 'text/plain; charset=utf-8',
-  sh: 'text/plain; charset=utf-8',
-  sql: 'text/plain; charset=utf-8',
-  toml: 'text/plain; charset=utf-8',
-  yaml: 'text/yaml; charset=utf-8',
-  yml: 'text/yaml; charset=utf-8',
-  json: 'application/json',
-  xml: 'application/xml',
-  svg: 'image/svg+xml',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  avif: 'image/avif',
-  ico: 'image/x-icon',
-  pdf: 'application/pdf',
-  woff: 'font/woff',
-  woff2: 'font/woff2',
-  ttf: 'font/ttf',
-  otf: 'font/otf',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  wasm: 'application/wasm',
-  zip: 'application/zip',
-  apk: 'application/vnd.android.package-archive',
-};
 
 const GENERIC = 'application/octet-stream';
 /** `type/subtype` with optional parameters, as an upload's `Content-Type` must be to be kept. */
 const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*(?:\s*;.*)?$/;
 
 /** The `type/subtype` part of a content type, lowercased. */
-export const mimeEssence = (contentType: string) => contentType.split(';')[0]!.trim().toLowerCase();
+export const mimeEssence = (contentType: string) => contentType.split(';')[0].trim().toLowerCase();
+
+export { spaceExtensionOf as extensionOf };
 
 /**
  * What to store for an upload. A known extension decides, so `.html` is always served as HTML (an
@@ -63,8 +20,7 @@ export const mimeEssence = (contentType: string) => contentType.split(';')[0]!.t
  * unless missing or malformed.
  */
 export function contentTypeFor(path: string, declared: string | null | undefined): string {
-  const extension = path.slice(path.lastIndexOf('/') + 1).split('.').slice(1).pop()?.toLowerCase();
-  const known = extension && BY_EXTENSION[extension];
+  const known = spaceContentTypeForExtension(path);
   if (known) return known;
   const type = declared?.trim().toLowerCase();
   return type && type.length <= 255 && MIME.test(type) ? type : GENERIC;

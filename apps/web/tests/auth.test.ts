@@ -98,6 +98,16 @@ describe('signing in without the hosted page', () => {
     expect(res.headers.getSetCookie()).toEqual([]);
   });
 
+  it('answers 503 when the local user cannot be provisioned', async () => {
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+    await provisionUser(env, { ...identity, id: 'user_workos_other' });
+    sdk.verifyCode.mockResolvedValue({ user: identity, sealedSession: 'sealed-fixture' });
+    const res = await post('/login/email/verify', { email: identity.email, code: '123456' });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'unavailable' });
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
   it('refuses to send a code for another site', async () => {
     const res = await api.request(`${origin}/login/email`, {
       method: 'POST', headers: { Origin: 'https://evil.test' }, body: JSON.stringify({ email: 'alice@example.com' }),
@@ -250,6 +260,31 @@ describe('AuthKit routes', () => {
     expect(res.status).toBe(303);
     expect(res.headers.get('Set-Cookie')).toContain('Max-Age=0');
     expect(sdk.logout).toHaveBeenCalledWith({ sessionId: 'session_fixture', returnTo: `${origin}/` });
+  });
+
+  const logout = () =>
+    api.request(`${origin}/logout`, { method: 'POST', headers: { Origin: origin, Cookie: 'wos-session=sealed-fixture' } }, env);
+  it('clears the local session on logout even when WorkOS is down', async () => {
+    vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+    const expired = { authenticated: false, reason: 'invalid_jwt' };
+    for (const outage of [
+      () => sdk.authenticate.mockRejectedValueOnce(new Error('JWKS unreachable')),
+      () => { sdk.authenticate.mockResolvedValueOnce(expired); sdk.refresh.mockResolvedValueOnce({ authenticated: false, retryable: true, reason: 'server_error' }); },
+    ]) {
+      outage();
+      const res = await logout();
+      expect(res.status).toBe(303);
+      expect(res.headers.get('Location')).toBe('/');
+      expect(res.headers.getSetCookie()).toEqual([expect.stringMatching(/^wos-session=;.*Max-Age=0/)]);
+    }
+  });
+  it('ends the WorkOS session of an expired token on logout without storing the refreshed one', async () => {
+    sdk.authenticate.mockResolvedValue({ authenticated: false, reason: 'invalid_jwt' });
+    sdk.refresh.mockResolvedValue({ authenticated: true, sealedSession: 'rotated', user: identity, sessionId: 'session_refreshed' });
+    const res = await logout();
+    expect(res.headers.get('Location')).toBe('https://api.workos.com/user_management/sessions/logout');
+    expect(sdk.logout).toHaveBeenCalledWith({ sessionId: 'session_refreshed', returnTo: `${origin}/` });
+    expect(res.headers.getSetCookie()).toEqual([expect.stringMatching(/^wos-session=;.*Max-Age=0/)]);
   });
 });
 

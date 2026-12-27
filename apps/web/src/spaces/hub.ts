@@ -81,13 +81,15 @@ export class SpaceHub extends DurableObject<Env> {
   /**
    * The Share Link was turned off at `version`: tell every socket, close them, and refuse upgrades until
    * newer state comes (a private Space made public again). A deleted Space's hub is cleared a day later.
+   * Ignored if the hub already knows newer state, or that the Space is gone, so a late call can't cut off the
+   * viewers of a Space made public again or cancel the clean-up. At the same version the close wins: D1 bumps
+   * the version with every change, so it is the same change or a repeat of this call, which does no harm.
    */
   async close(reason: HubCloseReason, version: number) {
-    this.closeAll(this.ctx.getWebSockets(), reason);
     const stored = await this.stored();
-    await this.ctx.storage.put('state', {
-      token: stored?.token ?? '', expiresAt: null, version: Math.max(version, stored?.version ?? 0), closed: reason,
-    } satisfies Stored);
+    if (stored && (stored.closed === 'deleted' || version < stored.version)) return;
+    this.closeAll(this.ctx.getWebSockets(), reason);
+    await this.ctx.storage.put('state', { token: stored?.token ?? '', expiresAt: null, version, closed: reason } satisfies Stored);
     if (reason === 'deleted') await this.ctx.storage.setAlarm(Date.now() + DELETED_RETENTION_MS);
     else await this.ctx.storage.deleteAlarm();
   }

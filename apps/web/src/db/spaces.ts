@@ -1,7 +1,7 @@
 import { SPACE_LIMITS } from '@agentsync/contract';
 import { and, asc, desc, eq, isNotNull, lte, sql } from 'drizzle-orm';
 import { createDb } from './index';
-import { hashSecret } from './machines';
+import { hashSecret, randomSecret } from './machines';
 import { space, spaceFile } from './schema';
 import type { Env } from '../env';
 
@@ -9,12 +9,9 @@ export type SpaceRow = typeof space.$inferSelect;
 export type SpaceFileRow = typeof spaceFile.$inferSelect;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const base64url = (bytes: Uint8Array) =>
-  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 /** A fresh Share Link token: 24 random bytes, 32 base64url characters (`shareTokenSchema`). */
-export const newShareToken = () => base64url(crypto.getRandomValues(new Uint8Array(24)));
-const newWriteToken = () => `asw_${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
+export const newShareToken = () => randomSecret(24);
 
 /**
  * Create an empty Space, unless the user already has `maxSpaces` (`null`), checked in the same statement
@@ -24,7 +21,7 @@ export async function createSpace(
   env: Pick<Env, 'DB'>,
   input: { userId: string; title: string; summary: string | null; expiresAt: Date | null; maxSpaces: number },
 ): Promise<{ row: SpaceRow; writeToken: string } | null> {
-  const writeToken = newWriteToken();
+  const writeToken = `asw_${randomSecret()}`;
   const now = new Date();
   const row: SpaceRow = {
     id: crypto.randomUUID(),
@@ -166,16 +163,16 @@ export async function putSpaceFile(
          sha256 = excluded.sha256, r2_key = excluded.r2_key, updated_at = excluded.updated_at`,
     ).bind(file.spaceId, file.path, file.size, file.contentType, file.sha256, file.r2Key, now),
   ]);
-  if (grown!.meta.changes !== 1 || upserted!.meta.changes !== 1) {
-    const conflictPath = (conflict!.results as { path: string }[])[0]?.path;
+  if (grown.meta.changes !== 1 || upserted.meta.changes !== 1) {
+    const conflictPath = (conflict.results as { path: string }[])[0]?.path;
     if (conflictPath) return { ok: false, reason: 'path_conflict', conflictPath };
     return { ok: false, reason: 'limit' };
   }
-  const replaced = (old!.results as { r2_key: string }[])[0];
+  const replaced = (old.results as { r2_key: string }[])[0];
   return { ok: true, replacedKey: replaced?.r2_key ?? null, updatedAt: new Date(now) };
 }
 
-/** Remove a file's row and its size from the Space's `totalBytes`. Returns the removed row (for its R2 key). */
+/** Remove a file's row and its size from the Space's `totalBytes`. Returns its R2 key, or `null` if there was no such file. */
 export async function deleteSpaceFile(env: Pick<Env, 'DB'>, spaceId: string, path: string) {
   const [, deleted] = await env.DB.batch([
     env.DB.prepare(
@@ -185,7 +182,7 @@ export async function deleteSpaceFile(env: Pick<Env, 'DB'>, spaceId: string, pat
     ).bind(spaceId, path, Date.now()),
     env.DB.prepare('DELETE FROM space_file WHERE space_id = ?1 AND path = ?2 RETURNING r2_key').bind(spaceId, path),
   ]);
-  return (deleted!.results as { r2_key: string }[])[0]?.r2_key ?? null;
+  return (deleted.results as { r2_key: string }[])[0]?.r2_key ?? null;
 }
 
 /** When a Space that expired before this was due for purging at `now`. */
@@ -199,7 +196,6 @@ export function spacesToPurge(env: Pick<Env, 'DB'>, now: Date, limit: number) {
     lte(space.expiresAt, purgeCutoff(now)),
   )).orderBy(asc(space.expiresAt)).limit(limit).all();
 }
-
 
 export async function countSpaceFiles(env: Pick<Env, 'DB'>, spaceId: string) {
   const row = await createDb(env).select({ count: sql<number>`count(*)` }).from(spaceFile).where(eq(spaceFile.spaceId, spaceId)).get();

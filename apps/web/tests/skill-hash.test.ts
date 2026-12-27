@@ -34,12 +34,20 @@ describe('installedFolderHash', () => {
   it('equals git’s tree hash for the folder when nothing is left out', async () => {
     const { git } = repo({
       'skills/demo/SKILL.md': '---\nname: demo\n---\n',
-      'skills/demo/run.sh': { text: '#!/bin/sh\n', exec: true },
       'skills/demo/ref/a b.md': 'a',
       'skills/demo/ref-x.md': 'sorted after ref/ by git',
       'skills/other/SKILL.md': 'other',
     });
     expect(await installedFolderHash(listing(git), 'skills/demo')).toBe(git('rev-parse', 'HEAD:skills/demo'));
+  });
+
+  it('counts an executable file as a regular one, as a Windows Machine sees it', async () => {
+    const { git } = repo({ 'skills/demo/SKILL.md': 'x', 'skills/demo/bin/run.sh': { text: '#!/bin/sh\n', exec: true } });
+    const items = listing(git);
+    expect(items.find((item) => item.path.endsWith('run.sh'))?.mode).toBe('100755');
+    git('update-index', '--chmod=-x', 'skills/demo/bin/run.sh');
+    git('commit', '-qm', 'not executable');
+    expect(await installedFolderHash(items, 'skills/demo')).toBe(git('rev-parse', 'HEAD:skills/demo'));
   });
 
   it('equals the tree hash of the folder without what `skills` leaves out on copy', async () => {

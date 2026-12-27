@@ -2,7 +2,7 @@ import type { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../src/env';
 import { approveRequestRow, getRequestRow, insertRequest } from '../src/db/skill-requests';
-import { setAssignment } from '../src/db/skills';
+import { chosenMachines, pinHashes, setAssignment } from '../src/db/skills';
 import { findUser } from '../src/db/users';
 import { skillsService } from '../src/skills/service';
 import { fakeGitHub, skillMd } from './fake-github';
@@ -35,12 +35,18 @@ let gh: ReturnType<typeof fakeGitHub>;
 beforeAll(async () => {
   ({ mf, env } = await createTestEnv());
 });
-afterAll(async () => { await mf?.dispose(); });
-beforeEach(async () => {
-  await resetDb(env);
-  // Restore in the reverse order the spies were stacked.
+// Restore in the reverse order the spies were stacked.
+const restoreFakes = () => {
   gh?.restore();
   workos?.restore();
+};
+afterAll(async () => {
+  restoreFakes();
+  await mf?.dispose();
+});
+beforeEach(async () => {
+  await resetDb(env);
+  restoreFakes();
   workos = fakeWorkOSDevice();
   gh = fakeGitHub();
 });
@@ -68,6 +74,18 @@ async function counting<T>(work: (counted: Env) => Promise<T>) {
   globalThis.fetch = ((input, init) => { used.requests++; return healthy(input, init); }) as typeof fetch;
   try {
     return { result: await work({ ...env, DB }), used };
+  } finally {
+    globalThis.fetch = healthy;
+  }
+}
+
+/** Run `work` with `answer` in front of `fetch`: what it returns is the response, `undefined` lets the request through. */
+async function intercepting<T>(answer: (url: string) => Promise<Response | undefined> | Response | undefined, work: () => Promise<T>) {
+  const healthy = globalThis.fetch;
+  globalThis.fetch = (async (input, init) =>
+    await answer(String(input instanceof Request ? input.url : input)) ?? healthy(input, init)) as typeof fetch;
+  try {
+    return await work();
   } finally {
     globalThis.fetch = healthy;
   }
@@ -164,6 +182,15 @@ describe('Found Skills', () => {
     ]);
   });
 
+  it.each([['an error object', { error: 'nope' }], ['null', null]])('says skills.sh is unavailable when it answers %s', async (_, body) => {
+    skillRepo();
+    await intercepting((url) => new URL(url).hostname.endsWith('skills.sh') ? Response.json(body) : undefined, async () => {
+      await expect(browser().skills.search({ query: 'animate' })).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+      // An object keyed by skill name is a valid audit answer, whatever the names are.
+      if (body === null) await expect(browser().skills.audits({ repo: 'emil/skills', names: ['animate'] })).rejects.toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    });
+  });
+
   it('adds a Found Skill at the version the Machine has, by its renamed repository, with the newer one as an update', async () => {
     const first = skillRepo();
     const second = gh.commit('emil/skills', { 'skills/motion/SKILL.md': skillMd('animate', 'v2') });
@@ -234,6 +261,17 @@ describe('Assignment and what Machines get', () => {
     const [own] = (await browser().skills.overview()).skills;
     expect(own!.assignment).toEqual({ to: 'chosen', machineIds: [laptop.machine.id] });
     expect((await laptop.client.machines.sync()).skills.map((desired) => desired.name)).toEqual(['animate']);
+  });
+
+  it('reads the Machines and Pins of more Skills than D1 binds parameters in one statement', async () => {
+    skillRepo();
+    const { machine } = await registerMachine();
+    const first = await browser().skills.add({ repo: 'emil/skills', name: 'animate' });
+    const last = await browser().skills.add({ repo: 'emil/skills', name: 'other' });
+    for (const { id } of [first, last]) await browser().skills.assign({ skillId: id, assignment: { to: 'chosen', machineIds: [machine.id] } });
+    const ids = [first.id, ...Array.from({ length: 118 }, () => crypto.randomUUID()), last.id];
+    expect(await chosenMachines(env, ids)).toEqual(new Map([[first.id, [machine.id]], [last.id, [machine.id]]]));
+    expect(await pinHashes(env, ids)).toEqual(new Map([first, last].map(({ id, pin }) => [id, new Set([pin.installedHash])])));
   });
 
   it('moves the Pin to a newer version a Machine has, so every Machine gets it', async () => {
@@ -328,7 +366,6 @@ describe('The update check', () => {
   }, 30_000);
 
   it('holds back a version rated High, one not audited since its push, and Skills on the ignore list', async () => {
-    await browser().skills.settings({ autoUpdate: true });
     for (const setup of [
       () => withUpdate('high'),
       async () => {
@@ -413,6 +450,18 @@ describe('Finding the folder', () => {
   it('pins the first folder `skills` walks to that declares the name, as `skills` keeps the first', async () => {
     gh.repo('two/names', { 'skills/a/SKILL.md': skillMd('demo', 'first'), 'skills/demo/SKILL.md': skillMd('demo', 'second') });
     expect((await browser().skills.add({ repo: 'two/names', name: 'demo' })).path).toBe('skills/a');
+  });
+
+  it('passes over a copy the repository installed from elsewhere, whose folder name doesn’t give it away', async () => {
+    gh.repo('team/app', {
+      'skills-lock.json': JSON.stringify({ version: 2, skills: { demo: {} } }),
+      '.agents/skills/copied/SKILL.md': skillMd('demo', 'installed'),
+      'data/skills/demo/SKILL.md': skillMd('own'),
+      'plugins/demo/SKILL.md': skillMd('demo', 'the original'),
+      'skills.sh.json': JSON.stringify({ paths: ['./plugins'] }),
+    });
+    expect((await browser().skills.collection({ repo: 'team/app' })).names).toEqual(['demo']);
+    expect((await browser().skills.add({ repo: 'team/app', name: 'demo' })).path).toBe('plugins/demo');
   });
 });
 
@@ -773,12 +822,63 @@ describe('Skill Requests', () => {
       const proposal = request.skills.find((item) => item.name === name)!;
       return approveRequestRow(env, request, [{ name, path: proposal.path, pin: proposal.pin!, audits: request.audits![name]! }], { to: 'all' }, new Date(1_000_000));
     };
-    // Expiry is checked against `now`, so this moment must still be inside the request's life.
-    await env.DB.prepare('UPDATE skill_request SET expires_at = ? WHERE id = ?').bind(Date.now() + 60_000, request.id).run();
     const results = await Promise.all([approve('safe'), approve('fresh')]);
     expect(results.filter((result) => result !== null)).toHaveLength(1);
     const winner = results.find((result) => result !== null)!;
     expect((await browser().skills.overview()).skills.map((skill) => skill.name)).toEqual(winner);
+  });
+
+  it.each(['approved', 'rejected'] as const)('keeps a request the browser %s while its replacement was being read', async (decision) => {
+    requestRepo();
+    const { client } = await registerMachine();
+    const old = await client.skills.request({ repo: 'team/kit' });
+    if (old.status !== 'ready') throw new Error(old.status);
+    const requestId = old.request.id;
+    let decided = false;
+    const replacement = await intercepting(async (url) => {
+      if (decided || !url.includes('/git/trees/')) return undefined;
+      decided = true;
+      if (decision === 'approved') await browser().skills.approveRequest({ requestId, names: ['fresh'], assignment: { to: 'all' } });
+      else await browser().skills.rejectRequest({ requestId });
+      return undefined;
+    }, () => client.skills.request({ repo: 'team/kit', names: ['safe'] }));
+    expect(replacement).toMatchObject({ status: 'ready', resumed: false });
+    expect(await client.skills.getRequest({ requestId })).toMatchObject({ status: decision });
+  });
+
+  it('keeps an open request when the limit leaves no room for its replacement', async () => {
+    requestRepo();
+    const { machine, client } = await registerMachine();
+    const userId = await userOf(machine.id);
+    const old = await client.skills.request({ repo: 'team/kit' });
+    if (old.status !== 'ready') throw new Error(old.status);
+    const setExpiry = (at: number) => env.DB.prepare('UPDATE skill_request SET expires_at = ? WHERE id = ?').bind(at, old.request.id).run();
+    // Only out of the count can it leave room for five others.
+    await setExpiry(Date.now() - 1);
+    for (let index = 0; index < 5; index++) {
+      expect(await insertRequest(env, {
+        userId, machineId: machine.id, repo: { id: index, fullName: `team/other-${index}` }, source: `team/other-${index}`, commit: 'a'.repeat(40),
+        names: null, skills: [{ name: 'x', path: '', pin: null }],
+      }, null)).not.toBeNull();
+    }
+    await setExpiry(Date.now() + 60_000);
+    await expect(client.skills.request({ repo: 'team/kit', names: ['safe'] })).rejects.toMatchObject({ code: 'REQUEST_LIMIT' });
+    expect(await client.skills.getRequest({ requestId: old.request.id })).toMatchObject({ status: 'open' });
+  });
+
+  it('never hands back a racing request for other names as the one asked for', async () => {
+    requestRepo();
+    const { client } = await registerMachine();
+    let raced = false;
+    const lost = await intercepting(async (url) => {
+      if (raced || !url.includes('/git/trees/')) return undefined;
+      raced = true;
+      expect(await client.skills.request({ repo: 'team/kit', names: ['fresh'] })).toMatchObject({ status: 'ready' });
+      return undefined;
+    }, () => client.skills.request({ repo: 'team/kit', names: ['safe'] }));
+    expect(lost).toEqual({ status: 'reading' });
+    const asked = await client.skills.request({ repo: 'team/kit', names: ['safe'] });
+    expect(asked.status === 'ready' && asked.request.skills.map((skill) => skill.name)).toEqual(['safe']);
   });
 
   it('makes one request of two identical ones asked at once', async () => {
