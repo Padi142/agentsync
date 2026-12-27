@@ -755,7 +755,8 @@ export const AGENT_KEY_LIMIT = 20;
 
 /**
  * An Agent Key as the dashboard lists it. The key (`ask_…`) lets an agent that isn't on a Machine create,
- * list and write the account's Spaces over `SPACE_ACCOUNT_ROUTES` and `SPACE_WRITER_ROUTES`, and nothing else.
+ * list and write the account's Spaces over `SPACE_ACCOUNT_ROUTES` and `SPACE_WRITER_ROUTES`, and call the tools
+ * of the Connections it was given over `TOOL_ROUTES`. Nothing else.
  */
 export const agentKeySchema = z.object({
   id,
@@ -766,6 +767,128 @@ export const agentKeySchema = z.object({
 
 /** `agentKeys.create` answers with the key once; the server keeps only its hash. */
 export const createdAgentKeySchema = z.object({ agentKey: agentKeySchema, key: z.string().min(1) });
+
+// Connections: remote MCP servers whose tools Agent Keys can call over plain HTTP
+
+/** A Connection's name, unique in the account. Agents see it in URLs. */
+export const connectionNameSchema = z.string().trim().toLowerCase()
+  .regex(/^[a-z0-9][a-z0-9-]{0,39}$/, 'Use up to 40 lowercase letters, digits and dashes.');
+
+/** Connections one account may have at once. */
+export const CONNECTION_LIMIT = 30;
+
+/** What agents may do with a tool: nothing (it is hidden from them), call it once the owner approves each call, or call it freely. */
+export const toolAccessSchema = z.enum(['off', 'ask', 'on']);
+
+/** One tool of a Connection, as the dashboard lists it. */
+export const connectionToolSchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  /** What the MCP server says about itself; a hint, not a guarantee. */
+  readOnly: z.boolean(),
+  access: toolAccessSchema,
+});
+
+/** A Connection as the dashboard lists it. Its credentials never leave the server. */
+export const connectionSchema = z.object({
+  id,
+  name: connectionNameSchema,
+  url: z.string(),
+  /** The header its API key goes in, or `null` if it has none (it needs no credentials, or the user signs in). */
+  header: z.string().nullable(),
+  /** `signed_out`: the MCP server wants the user to sign in again, or a new API key, before any tool works. */
+  status: z.enum(['ready', 'signed_out']),
+  tools: z.array(connectionToolSchema),
+  /** The Agent Keys that may use it. */
+  keyIds: z.array(id),
+});
+
+/** `authorizeUrl`: where to send the user's browser to sign in to the MCP server, or `null` if it is ready. */
+export const connectResultSchema = z.object({ connection: connectionSchema, authorizeUrl: z.string().nullable() });
+
+export const TOOL_LIMITS = {
+  /** A call's arguments, as JSON. */
+  argsBytes: 100_000,
+  /** The result of an approved call, which is stored until the agent fetches it. */
+  resultBytes: 1_000_000,
+  /** Calls of one Agent Key that may wait for approval at once, and for how long. */
+  waiting: 20,
+  waitingHours: 24,
+  /** How long the log keeps a call. */
+  logDays: 30,
+  /** The longest `?wait=` on `TOOL_ROUTES.call`. */
+  waitSeconds: 25,
+} as const;
+
+/**
+ * The tool routes, for agents that can't use MCP themselves. They take `Authorization: Bearer ask_…` and reach
+ * only the Connections given to that key and the tools that aren't `off`. Failures answer
+ * `{ error: { code, message } }` with the status in `TOOL_ERROR_STATUS`.
+ */
+export const TOOL_ROUTES = {
+  /** `GET` → `toolListSchema`: names and short descriptions only, to stay small. */
+  tools: '/api/tools',
+  /** `GET` → `toolConnectionSchema`: one Connection's tools in full. */
+  connection: (connection: string) => `/api/tools/${encodeURIComponent(connection)}`,
+  /** `GET` → `toolDetailSchema`. `POST` with the arguments as a JSON object → `toolCallSchema`. */
+  tool: (connection: string, tool: string) => `/api/tools/${encodeURIComponent(connection)}/${encodeURIComponent(tool)}`,
+  /** `GET` → `toolCallSchema`: a call of this key. `?wait=<seconds>` holds the answer until the call is settled. */
+  call: (callId: string) => `/api/tool-calls/${encodeURIComponent(callId)}`,
+} as const;
+
+const toolSummarySchema = z.object({
+  name: z.string(),
+  description: z.string(),
+  readOnly: z.boolean(),
+  /** Each call waits until the owner approves it. */
+  needsApproval: z.boolean(),
+});
+export const toolDetailSchema = toolSummarySchema.extend({ inputSchema: z.record(z.string(), z.unknown()) });
+const toolConnectionFields = { name: connectionNameSchema, status: connectionSchema.shape.status };
+export const toolConnectionSchema = z.object({ ...toolConnectionFields, tools: z.array(toolDetailSchema) });
+export const toolListSchema = z.object({ connections: z.array(z.object({ ...toolConnectionFields, tools: z.array(toolSummarySchema) })) });
+
+/** An MCP tool result. `isError`: the tool ran and failed, and `content` says why. */
+export const toolResultSchema = z.object({
+  isError: z.boolean(),
+  content: z.array(z.looseObject({ type: z.string() })),
+  structuredContent: z.unknown().optional(),
+});
+
+/** A tool call as its agent sees it. A tool that needs no approval answers `done` at once. */
+export const toolCallSchema = z.discriminatedUnion('status', [
+  toolResultSchema.extend({ id, status: z.literal('done') }),
+  z.object({ id, status: z.literal('waiting'), approveUrl: z.string(), message: z.string() }),
+  /** `failed`: the MCP server never answered. A tool that ran and failed is `done` with `isError`. */
+  z.object({ id, status: z.enum(['running', 'rejected', 'expired', 'failed']), message: z.string() }),
+]);
+
+/** A tool call as the owner sees it: in the log, or waiting for their approval. */
+export const loggedCallSchema = z.object({
+  id,
+  /** The names of the Agent Key and the Connection when the call was made; either may be gone since. */
+  agent: z.string(),
+  connection: z.string(),
+  tool: z.string(),
+  /** `failed` here includes a tool that ran and failed. */
+  status: z.enum(['waiting', 'running', 'done', 'failed', 'rejected', 'expired']),
+  /** The arguments as JSON: whole while waiting, otherwise maybe cut off. */
+  args: z.string(),
+  /** Why it failed, or how the result of an approved call starts. */
+  note: z.string().nullable(),
+  createdAt: z.date(),
+});
+
+export const TOOL_ERROR_STATUS = {
+  UNAUTHORIZED: 401,
+  INVALID_REQUEST: 400,
+  NOT_FOUND: 404,
+  NOT_ALLOWED: 403,
+  SIGNED_OUT: 409,
+  TOO_MANY_WAITING: 429,
+  SERVER_FAILED: 502,
+} as const;
+export type ToolErrorCode = keyof typeof TOOL_ERROR_STATUS;
 
 // Errors
 
@@ -1104,6 +1227,57 @@ const agentKeys = {
   revoke: sessionProcedure.input(z.object({ keyId: id })).output(z.void()).errors(notFoundError),
 };
 
+/** An API key for an MCP server. A bare token for `Authorization` gets its `Bearer` on the server. */
+const headerValueSchema = z.string().trim().min(1).max(4000).regex(/^[\x20-\x7e]+$/);
+
+/** The signed-in user's Connections. Only a browser session manages them. */
+const connections = {
+  /** By name. */
+  list: sessionProcedure.output(z.array(connectionSchema)),
+  /**
+   * Connect to a remote MCP server. With `header`, it is sent on every request (an API key); without it, a server
+   * that asks for sign-in answers with an `authorizeUrl`. Tools that say they only read start `on`, others as `ask`.
+   */
+  create: sessionProcedure
+    .input(z.object({
+      name: connectionNameSchema,
+      url: z.url().max(2000),
+      header: z.object({ name: z.string().trim().regex(/^[A-Za-z0-9-]{1,100}$/), value: headerValueSchema }).optional(),
+    }))
+    .output(connectResultSchema)
+    .errors({
+      NAME_TAKEN: { status: 409, message: 'You already have a Connection with that name.' },
+      CONNECTION_LIMIT: { status: 409, message: `An account can have at most ${CONNECTION_LIMIT} Connections.` },
+      CONNECT_FAILED: { status: 422, message: 'Could not connect to that MCP server.' },
+    }),
+  /**
+   * Read the server's tools again, or start its sign-in again if it needs one. `key` replaces the API key of a
+   * Connection that has one. Tools new since last time start as in `create`.
+   */
+  refresh: sessionProcedure
+    .input(z.object({ connectionId: id, key: headerValueSchema.optional() }))
+    .output(connectResultSchema)
+    .errors({ ...notFoundError, CONNECT_FAILED: { status: 422, message: 'Could not connect to that MCP server.' } }),
+  /** Set the access of the tools named in `access`, and the Agent Keys that may use the Connection (`keyIds` replaces the old list). */
+  update: sessionProcedure
+    .input(z.object({ connectionId: id, access: z.record(z.string(), toolAccessSchema).optional(), keyIds: z.array(id).max(AGENT_KEY_LIMIT).optional() }))
+    .output(connectionSchema)
+    .errors(notFoundError),
+  /** Delete the Connection with its credentials. */
+  remove: sessionProcedure.input(z.object({ connectionId: id })).output(z.void()).errors(notFoundError),
+};
+
+/** What the account's agents called. Only a browser session sees it and approves calls. */
+const toolCalls = {
+  /** `waiting`: for approval, oldest first. `recent`: the last 50 others, newest first. */
+  list: sessionProcedure.output(z.object({ waiting: z.array(loggedCallSchema), recent: z.array(loggedCallSchema) })),
+  /** Approve a waiting call, which runs it and answers once it is settled, or reject it. */
+  decide: sessionProcedure
+    .input(z.object({ callId: id, approve: z.boolean() }))
+    .output(z.void())
+    .errors({ NOT_WAITING: { status: 409, message: 'That call is no longer waiting.' } }),
+};
+
 export const contract = {
   health: publicProcedure.output(z.object({ ok: z.literal(true) })),
   /** The signed-in browser user, or `null`. */
@@ -1115,6 +1289,8 @@ export const contract = {
   skills,
   spaces,
   agentKeys,
+  connections,
+  toolCalls,
 };
 
 export type Contract = typeof contract;
@@ -1174,6 +1350,15 @@ export type SpaceList = z.infer<typeof spaceListSchema>;
 export type SpaceJsonFile = z.infer<typeof spaceJsonFileSchema>;
 export type AgentKey = z.infer<typeof agentKeySchema>;
 export type CreatedAgentKey = z.infer<typeof createdAgentKeySchema>;
+export type Connection = z.infer<typeof connectionSchema>;
+export type ConnectResult = z.infer<typeof connectResultSchema>;
+export type ToolList = z.infer<typeof toolListSchema>;
+export type ToolDetail = z.infer<typeof toolDetailSchema>;
+export type ToolResult = z.infer<typeof toolResultSchema>;
+export type ToolAccess = z.infer<typeof toolAccessSchema>;
+export type ToolConnection = z.infer<typeof toolConnectionSchema>;
+export type ToolCall = z.infer<typeof toolCallSchema>;
+export type LoggedCall = z.infer<typeof loggedCallSchema>;
 export type SpaceEvent = z.infer<typeof spaceEventSchema>;
 export type SpaceErrorCode = z.infer<typeof spaceErrorCodeSchema>;
 export type SpaceWriterUpdate = z.infer<typeof spaceWriterUpdateSchema>;

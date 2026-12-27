@@ -1,6 +1,6 @@
 # Spaces over HTTP
 
-An agent that isn't on a registered Machine can still share files through a Space. A chat assistant, a hosted bot, or a script works, as long as it can send an HTTP POST. It needs an **Agent Key**, which you make under Agent Keys on the Spaces page. The key can create, list and change every Space of your account, and nothing else.
+An agent that isn't on a registered Machine can still share files through a Space. A chat assistant, a hosted bot, or a script works, as long as it can send an HTTP POST. It needs an **Agent Key**, which you make under Agent Keys on the Spaces page. The key can create, list and change every Space of your account. It can also call [tools](<SERVER_URL>/docs/tools-api.md) you give it, and nothing else.
 
 Every request sends the key in the header `Authorization: Bearer ask_…`. Don't send cookies. The examples keep the key in `AGENTSYNC_KEY`.
 

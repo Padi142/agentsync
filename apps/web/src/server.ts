@@ -2,6 +2,8 @@ import { trackAgents } from '@databuddy/sdk/agents';
 import { waitUntil } from 'cloudflare:workers';
 import handler, { createServerEntry } from '@tanstack/react-start/server-entry';
 import { api } from './api';
+import { toolCallsService } from './connections/calls';
+import { SIGN_IN_CALLBACK } from './connections/service';
 import type { Env } from './env';
 import { spacesRoute } from './spaces/routing';
 import { spacesService } from './spaces/service';
@@ -27,6 +29,11 @@ const isApiPath = (pathname: string) =>
   pathname === '/callback' ||
   pathname === '/logout' ||
   pathname === '/api/auth/get-session' ||
+  pathname === '/api/tools' ||
+  pathname.startsWith('/api/tools/') ||
+  pathname.startsWith('/api/tool-calls/') ||
+  pathname === SIGN_IN_CALLBACK ||
+  pathname === '/llms.txt' ||
   /^\/docs\/[a-z-]+\.md$/.test(pathname);
 
 const app = createServerEntry({
@@ -36,7 +43,10 @@ const app = createServerEntry({
     const { pathname } = new URL(request.url);
 
     if (isApiPath(pathname) || spacesRoute(pathname, request.headers.get('Accept')) === 'api') {
-      return api.fetch(request, env as Env);
+      const response = Promise.resolve(api.fetch(request, env as Env));
+      // A tool call goes on, and is logged, when whoever asked for it hangs up.
+      waitUntil(response);
+      return response;
     }
 
     return handler.fetch(request);
@@ -53,5 +63,6 @@ export default {
     ctx.waitUntil(spacesService(env).purge(new Date(), SPACES_PURGE_BUDGET).then((purged) => {
       if (purged) console.log(`[spaces] purged ${purged} expired Spaces`);
     }).catch((error: unknown) => console.error('[spaces] purge failed:', error)));
+    ctx.waitUntil(toolCallsService(env).purge(new Date()).catch((error: unknown) => console.error('[tools] purge failed:', error)));
   }) satisfies ExportedHandlerScheduledHandler<Env>,
 };

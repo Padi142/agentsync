@@ -7,7 +7,7 @@ import {
   Scripts,
   useRouterState,
 } from '@tanstack/react-router';
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { clearProfile } from '@databuddy/sdk';
 import { Analytics, useIdentify } from '../analytics';
 import { BrandMark, GitHubMark, Icon } from '../components/Icon';
@@ -32,8 +32,8 @@ export const Route = createRootRouteWithContext<RouterContext>()({
   ssr: false,
   // Runs on every navigation, which keeps the open Conflicts count current.
   beforeLoad: async ({ location }) => {
-    // A Share Link needs no account, so its viewer never waits on (or fails with) the session.
-    if (location.pathname.startsWith('/s/')) return { user: null, openConflicts: 0 };
+    // A Share Link and the agents' page need no account, so they never wait on (or fail with) the session.
+    if (location.pathname.startsWith('/s/') || location.pathname === '/agent') return { user: null, openConflicts: 0 };
     const user = await (session ??= rpc.session().catch((error: unknown) => {
       session = undefined; // Ask again next time.
       throw error;
@@ -51,6 +51,8 @@ export const Route = createRootRouteWithContext<RouterContext>()({
     links: [
       { rel: 'stylesheet', href: appCss },
       { rel: 'icon', type: 'image/svg+xml', href: favicon },
+      // Pages render in the browser, so an agent that only fetches the HTML needs somewhere else to look.
+      { rel: 'alternate', type: 'text/plain', title: 'For agents', href: '/llms.txt' },
     ],
   }),
   shellComponent: DocumentShell,
@@ -101,14 +103,24 @@ function Layout() {
   const path = useRouterState({ select: (state) => state.location.pathname });
   // The landing page's `returnTo` (set when a signed-out visit was sent there) applies here too.
   const returnTo = useRouterState({ select: (state) => state.location.search.returnTo });
+  // On a phone the nav scrolls: keep the current page's item in view.
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const active = nav.current?.querySelector('.active')?.getBoundingClientRect();
+    if (!nav.current || !active) return;
+    const frame = nav.current.getBoundingClientRect();
+    nav.current.scrollLeft += active.left - frame.left - (frame.width - active.width) / 2;
+  }, [path, user]);
   // A Share Link's viewer is public and fills the window, without the app's chrome.
   if (path.startsWith('/s/')) return <main><Outlet /></main>;
+  // An agent has nothing to do with the rest of the app, least of all its sign-in button.
+  if (path === '/agent') return <Frame><Outlet /></Frame>;
   return (
     <>
       {loading ? <div className="loading-bar" aria-hidden="true" /> : null}
       <header className="topbar">
         <Brand />
-        <nav className="nav" aria-label="Main">
+        <nav className="nav" aria-label="Main" ref={nav}>
           {user ? (
             <>
               <Link to="/" activeOptions={{ exact: true }}
@@ -116,6 +128,7 @@ function Layout() {
               <Link to="/machines">Machines</Link>
               <Link to="/skills">Skills</Link>
               <Link to="/spaces">Spaces</Link>
+              <Link to="/tools">Tools</Link>
             </>
           ) : null}
           <Link to="/docs">Docs</Link>

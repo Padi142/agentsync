@@ -12,6 +12,8 @@ import {
 import { getTemplate, putTemplate, templateHistory, templateRevisionText } from '../db/templates';
 import { getVariables, putVariables, variablesHistory } from '../db/variables';
 import { pollDeviceFlow, startDeviceFlow } from '../device';
+import { toolCallsService } from '../connections/calls';
+import { ConnectError, connectionsService } from '../connections/service';
 import type { Env } from '../env';
 import { createAgentKey, listAgentKeys, revokeAgentKey } from '../db/agent-keys';
 import { getUserSpace } from '../db/spaces';
@@ -347,6 +349,41 @@ export const router = os.router({
     }),
     revoke: os.agentKeys.revoke.use(auth).handler(async ({ context, input, errors }) => {
       if (!await revokeAgentKey(context.env, context.userId, input.keyId)) throw errors.NOT_FOUND();
+    }),
+  },
+  connections: {
+    list: os.connections.list.use(auth).handler(({ context }) => connectionsService(context.env).list(context.userId)),
+    create: os.connections.create.use(auth).handler(async ({ context, input, errors }) => {
+      try {
+        return await connectionsService(context.env).create(context.userId, input);
+      } catch (error) {
+        if (error instanceof ConnectError) throw errors[error.code]({ message: error.message });
+        throw error;
+      }
+    }),
+    refresh: os.connections.refresh.use(auth).handler(async ({ context, input, errors }) => {
+      try {
+        const result = await connectionsService(context.env).refresh(context.userId, input.connectionId, input.key);
+        if (result) return result;
+      } catch (error) {
+        if (error instanceof ConnectError) throw errors.CONNECT_FAILED({ message: error.message });
+        throw error;
+      }
+      throw errors.NOT_FOUND();
+    }),
+    update: os.connections.update.use(auth).handler(async ({ context, input, errors }) => {
+      const updated = await connectionsService(context.env).update(context.userId, input.connectionId, input);
+      if (!updated) throw errors.NOT_FOUND();
+      return updated;
+    }),
+    remove: os.connections.remove.use(auth).handler(async ({ context, input, errors }) => {
+      if (!await connectionsService(context.env).remove(context.userId, input.connectionId)) throw errors.NOT_FOUND();
+    }),
+  },
+  toolCalls: {
+    list: os.toolCalls.list.use(auth).handler(({ context }) => toolCallsService(context.env).list(context.userId)),
+    decide: os.toolCalls.decide.use(auth).handler(async ({ context, input, errors }) => {
+      if (!await toolCallsService(context.env).decide(context.userId, input.callId, input.approve)) throw errors.NOT_WAITING();
     }),
   },
 });

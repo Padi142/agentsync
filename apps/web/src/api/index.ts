@@ -4,11 +4,12 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { router, createRPCContext } from './router';
 import { spacesApi } from './spaces';
+import { toolsApi } from './tools';
 import {
   getAppOrigin, handleLogin, handleCallback, handleLogout, handleEmailStart, handleEmailVerify, getSession,
   type AuthSession,
 } from '../auth';
-import { docMarkdown } from '../docs';
+import { docMarkdown, llmsTxt } from '../docs';
 import type { Env } from '../env';
 
 type HonoEnv = { Bindings: Env };
@@ -17,22 +18,27 @@ const rpcHandler = new RPCHandler(router, {
 });
 export const api = new Hono<HonoEnv>();
 
+/** The agent guide for a path under the HTTP routes agents call with a key, or `null` for any other path. */
+const agentGuide = (path: string) =>
+  path === '/api/spaces' || path.startsWith('/api/spaces/') ? '/docs/spaces-api.md'
+    : path === '/api/tools' || path.startsWith('/api/tools/') || path.startsWith('/api/tool-calls/') ? '/docs/tools-api.md' : null;
+
 api.use('*', async (c, next) => {
   c.header('Cache-Control', 'private, no-store');
   c.header('Referrer-Policy', 'no-referrer');
   // Browsers send Origin on every POST. A request with neither Origin nor cookies (the CLI)
-  // carries no ambient credentials, so it cannot be a cross-site forgery. The Space writer
+  // carries no ambient credentials, so it cannot be a cross-site forgery. The agent
   // routes ignore cookies anyway; a browser's cookies there mean it isn't the CLI, so they're refused too.
   const origin = c.req.header('Origin');
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
-  const spacesPath = c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/');
+  const agentPath = agentGuide(c.req.path) !== null;
   if (unsafe && (origin ? origin !== getAppOrigin(c.env) : c.req.header('Cookie') !== undefined)) {
-    // Spaces clients read `{ error: { code, message } }`, so they get it here too.
-    return spacesPath
+    // Agents read `{ error: { code, message } }`, so they get it here too.
+    return agentPath
       ? c.json({ error: { code: 'UNAUTHORIZED', message: 'Requests from web pages on other sites are refused. Send it from a server-side HTTP client, without an Origin header.' } }, 403)
       : c.json({ error: 'Invalid request origin.' }, 403);
   }
-  if (unsafe && spacesPath && c.req.header('Cookie') !== undefined) {
+  if (unsafe && agentPath && c.req.header('Cookie') !== undefined) {
     return c.json({ error: { code: 'UNAUTHORIZED', message: 'Use an Agent Key, Write Token or Machine token, not cookies.' } }, 401);
   }
   await next();
@@ -66,8 +72,13 @@ api.get('/docs/:file{[a-z-]+\\.md}', (c) => {
   const body = docMarkdown(c.req.param('file').slice(0, -3), getAppOrigin(c.env));
   return body === undefined ? c.notFound() : c.body(body, 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
 });
+api.get('/llms.txt', (c) => c.body(llmsTxt(getAppOrigin(c.env)), 200, { 'Content-Type': 'text/plain; charset=utf-8' }));
 api.route('/', spacesApi);
-api.all('*', (c) => (c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/')
-  // Agents that guess a Spaces route get the error shape they read, and where the real ones are.
-  ? c.json({ error: { code: 'NOT_FOUND', message: `No ${c.req.method} ${c.req.path} route. See ${getAppOrigin(c.env)}/docs/spaces-api.md.` } }, 404)
-  : c.notFound()));
+api.route('/', toolsApi);
+api.all('*', (c) => {
+  // Agents that guess a route get the error shape they read, and where the real ones are.
+  const guide = agentGuide(c.req.path);
+  return guide
+    ? c.json({ error: { code: 'NOT_FOUND', message: `No ${c.req.method} ${c.req.path} route. See ${getAppOrigin(c.env)}${guide}.` } }, 404)
+    : c.notFound();
+});

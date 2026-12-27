@@ -8,11 +8,12 @@ Drizzle, and a typed oRPC API that implements `@agentsync/contract`: the
 Template, Machines and their Variables (with revision history), Conflicts, and
 Machine registration through the WorkOS device flow, and Skills (agent skills from public GitHub
 repositories, pinned to a commit; see `docs/adr/0002-…`), and Spaces (live-updating files shared
-through a Share Link; see [Spaces](#spaces)). The `agentsync` CLI
+through a Share Link; see [Spaces](#spaces)), and tools (remote MCP servers that agents without MCP
+call over HTTP; see [Tools](#tools)). The `agentsync` CLI
 (`packages/cli`) Renders the Template into each agent's Global Instructions and keeps
 them current from Claude Code, Codex and Antigravity `SessionStart` hooks, a pi extension and an OpenCode plugin.
 
-The web UI has five sections. **Template** edits the Template (live syntax
+The web UI has six sections. **Template** edits the Template (live syntax
 errors, Cmd/Ctrl+S) beside a per-Machine, per-agent preview that renders the
 Markdown and underlines text that came from a Variable, with History (rollback) and
 Conflicts (`/conflicts`) as views of it. **Machines** manages each Machine's nickname,
@@ -23,6 +24,8 @@ shows updates with their audits and changed files, each Machine's state, and ski
 Machines.
 **Spaces** (`/spaces`) lists the account's Spaces and manages their lifecycle; the public viewer is
 `/s/<share-token>`.
+**Tools** (`/tools`) connects MCP servers, chooses which Agent Keys may use them, and approves and logs
+their calls; `/agent` is the public page where an agent with only a browser uses its Agent Key.
 **Docs** (`/docs`, public) is written as Markdown in `apps/web/src/docs/`. Pages load
 their data in the browser through the oRPC client (the root route sets
 `ssr: false`); the server renders only the document shell. Device approval
@@ -194,6 +197,21 @@ The 10-minute cron also purges Spaces 30 days past expiry, and their R2 prefix.
 
 Locally, `pnpm dev` and the tests simulate R2 and the Durable Object; there is nothing to set up.
 Deploying needs a one-time setup; see [Deployment](#deployment).
+
+## Tools
+
+A Connection is a remote MCP server whose tools Agent Keys call over plain HTTP (terms in `GLOSSARY.md`,
+reasons in `docs/adr/0008-…`, the agents' guide in `apps/web/src/docs/tools-api.md`). The MCP client and its
+OAuth are in `apps/web/src/connections/mcp.ts`, the Connections in `service.ts`, and approvals and the log in
+`calls.ts`. Data is in D1 (`connection`, `connection_key`, `tool_call`; migration `0012_connections.sql`).
+
+- `GET /api/tools`, `GET /api/tools/<connection>`, `GET|POST /api/tools/<connection>/<tool>` and
+  `GET /api/tool-calls/<id>` take an Agent Key as `Authorization: Bearer`, and nothing else.
+- `/connections/callback` is where an MCP server's sign-in returns to. It is registered with each server
+  through dynamic client registration, so there is nothing to set up.
+- Changing `WORKOS_COOKIE_PASSWORD` makes stored credentials unreadable. Every Connection then needs a new
+  sign-in or API key.
+- The 10-minute cron deletes calls older than 30 days (`TOOL_LIMITS`).
 
 ## Verification
 

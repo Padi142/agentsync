@@ -2974,11 +2974,22 @@ fieldset.variables-table {
   }
 
   .topbar-end {
+    flex: none;
     gap: 6px;
   }
 
+  /* Every item doesn't fit on a narrow phone, so the row scrolls under the thumb. */
   .nav {
     gap: 0;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  /* Inside a scroller, a line below the edge would be cut off. */
+  .nav a[data-status='active']::after,
+  .nav a.active::after {
+    bottom: 0;
   }
 
   .conflict-pill {
@@ -4530,3 +4541,236 @@ a.sp-file-path code {
 .sk-request-machines { display: grid; gap: 8px; padding: 14px 20px 4px; }
 .sk-request-machines ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .sk-request-machines label { display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }
+
+/* ---------- Tools: Connections, and the page agents use them on ---------- */
+
+.tl-callout {
+  margin-bottom: 20px;
+}
+
+.tl-row summary {
+  padding: 14px 0;
+  cursor: pointer;
+}
+
+.tl-row summary .row-title {
+  display: inline-grid;
+  vertical-align: middle;
+  margin-left: 6px;
+}
+
+.tl-body {
+  display: grid;
+  gap: 20px;
+  padding: 4px 0 20px 20px;
+}
+
+.tl-body fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.tl-body legend {
+  padding: 0 0 8px;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.tl-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.tl-tool {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  font-size: 14px;
+}
+
+.tl-tool > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tl-tool .select {
+  flex: none;
+}
+
+.tl-writes {
+  color: var(--faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.row-title .tl-status[data-status='failed'] {
+  color: var(--red);
+}
+
+.tl-section {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 36px;
+}
+
+.copy-block + .tl-section,
+.status-line + .tl-section {
+  margin-top: 36px;
+}
+
+.tl-section h2 {
+  font-size: 16px;
+}
+
+/* The list under it starts with a line of its own. */
+.rows > .tl-waiting:last-child {
+  border-bottom: 0;
+}
+
+.tl-agent details pre {
+  margin-top: 10px;
+}
+
+.tl-waiting {
+  display: grid;
+  gap: 12px;
+  padding: 16px 0;
+}
+
+.tl-new-key {
+  display: flex;
+  gap: 8px;
+  max-width: 420px;
+}
+
+.tl-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tl-add {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  padding: 28px 0;
+}
+
+.tl-add h2 {
+  font-size: 16px;
+}
+
+.tl-add details,
+.tl-fields {
+  width: 100%;
+}
+
+.tl-add summary {
+  color: var(--graphite);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.tl-add details .tl-fields {
+  margin-top: 12px;
+}
+
+.tl-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.tl-fields .field {
+  flex: 1 1 160px;
+}
+
+.tl-fields .tl-url {
+  flex: 3 1 280px;
+}
+
+.tl-add input,
+.tl-new-key input,
+.tl-agent input,
+.tl-agent textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  font-weight: 400;
+  font-size: 14px;
+}
+
+.tl-agent {
+  display: grid;
+  gap: 20px;
+}
+
+.tl-key,
+.tl-call {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+}
+
+.tl-key .field,
+.tl-call .field,
+.tl-call details {
+  width: 100%;
+}
+
+.tl-description {
+  white-space: pre-wrap;
+}
+
+.tl-agent textarea,
+.tl-agent pre,
+.tl-body pre,
+.tl-waiting pre {
+  font-family: var(--mono);
+  font-variation-settings: var(--code);
+  font-size: 13px;
+}
+
+.tl-agent h2 {
+  margin-bottom: 8px;
+  font-size: 16px;
+}
+
+.tl-agent pre,
+.tl-body pre,
+.tl-waiting pre {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* iOS zooms the page into a smaller input. */
+@media (pointer: coarse) {
+  .tl-add input,
+  .tl-new-key input,
+  .tl-agent input,
+  .tl-agent textarea {
+    font-size: 16px;
+  }
+}
+
+/* What an agent wants to send can be long, but the buttons under it stay in reach. */
+.tl-body pre,
+.tl-waiting pre {
+  max-height: 320px;
+  overflow: auto;
+}
