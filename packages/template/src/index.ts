@@ -50,7 +50,7 @@ export function render(template: string, context: RenderContext, options: Render
       case 'in':
         return condition.values.includes(resolve(condition));
       case 'matches':
-        return condition.pattern.test(resolve(condition));
+        return matchesGlob(condition.glob, resolve(condition));
       case 'set':
         return (lookup(condition.name, context) ?? '') !== '';
       case 'not':
@@ -212,7 +212,7 @@ type Reference = { name: string } & Position;
 type Condition =
   | ({ type: 'compare'; operator: '==' | '!='; value: string } & Reference)
   | ({ type: 'in'; values: string[] } & Reference)
-  | ({ type: 'matches'; pattern: RegExp } & Reference)
+  | ({ type: 'matches'; glob: string } & Reference)
   /** A bare name: the Variable is set to a non-empty value. */
   | ({ type: 'set' } & Reference)
   | { type: 'not'; operand: Condition }
@@ -246,15 +246,10 @@ const DEFAULTED = /^(.*?)\s*\?\?\s*"([^"]*)"$/s;
 
 function parse(source: string): Node[] {
   const root: Node[] = [];
-  const open: { node: IfNode; inElse: boolean }[] = [];
+  /** The unclosed `{{if}}`s. `body` is the branch being filled: the latest one's, or `node.else`. */
+  const open: { node: IfNode; body: Node[]; inElse: boolean }[] = [];
   const push = (node: Node) => {
-    const frame = open.at(-1);
-    const nodes = !frame
-      ? root
-      : frame.inElse
-        ? frame.node.else
-        : frame.node.branches[frame.node.branches.length - 1]!.body;
-    nodes.push(node);
+    (open.at(-1)?.body ?? root).push(node);
   };
   // The scanner only moves forward, so positions are tracked incrementally to keep parsing linear.
   let line = 1;
@@ -288,17 +283,17 @@ function parse(source: string): Node[] {
     // A block tag alone on its line takes the whole line with it, so it leaves no blank line.
     // If the line started before `index`, an earlier Expression shares it.
     TRAILING.lastIndex = end + 2;
-    const trailing = TRAILING.exec(source);
-    const standalone =
+    const restOfLine =
       /^(if|else|end)\b/.test(tag) &&
       lineStart >= index &&
-      /^[ \t]*$/.test(source.slice(lineStart, start)) &&
-      trailing !== null;
+      /^[ \t]*$/.test(source.slice(lineStart, start))
+        ? TRAILING.exec(source)
+        : null;
     push({
       type: 'text',
-      value: source.slice(index, standalone ? lineStart : start),
+      value: source.slice(index, restOfLine ? lineStart : start),
     });
-    index = standalone ? end + 2 + trailing![0].length : end + 2;
+    index = end + 2 + (restOfLine?.[0].length ?? 0);
     const conditional = /^(else\s+)?if\b/.exec(tag);
     if (tag === '') {
       fail('Empty Expression');
@@ -306,22 +301,25 @@ function parse(source: string): Node[] {
       // Where the trimmed tag starts in the source, so the condition can report its own positions.
       const tagStart = end - source.slice(start + 2, end).trimStart().length;
       const condition = parseCondition(source, tagStart + conditional[0].length, end, positionAt);
+      const body: Node[] = [];
       if (conditional[1]) {
         const frame = open.at(-1) ?? fail('{{else if}} has no matching {{if}}');
         if (frame.inElse) fail('{{else if}} must come before {{else}}');
-        frame.node.branches.push({ condition, body: [] });
+        frame.node.branches.push({ condition, body });
+        frame.body = body;
         continue;
       }
       if (open.length === MAX_NESTING) {
         fail(`{{if}} blocks can only be nested ${MAX_NESTING} deep`);
       }
-      const node: IfNode = { type: 'if', branches: [{ condition, body: [] }], else: [], ...position };
+      const node: IfNode = { type: 'if', branches: [{ condition, body }], else: [], ...position };
       push(node);
-      open.push({ node, inElse: false });
+      open.push({ node, body, inElse: false });
     } else if (tag === 'else') {
       const frame = open.at(-1) ?? fail('{{else}} has no matching {{if}}');
       if (frame.inElse) fail('{{if}} can only have one {{else}}');
       frame.inElse = true;
+      frame.body = frame.node.else;
     } else if (tag === 'end') {
       if (!open.pop()) fail('{{end}} has no matching {{if}}');
     } else {
@@ -368,12 +366,35 @@ const UNQUOTED = /[\w\-./:@+]/;
 /** Words people reach for instead of the operators. */
 const SPELLED: Record<string, string> = { and: '&&', or: '||', not: '!' };
 
-/** A glob for `matches`: `*` is any run of characters, `?` is one. It must match the whole value. */
-function globPattern(glob: string): RegExp {
-  const body = glob.replace(/[.+^${}()|[\]\\*?]/g, (char) =>
-    char === '*' ? '[^]*' : char === '?' ? '[^]' : `\\${char}`,
-  );
-  return new RegExp(`^${body}$`);
+/**
+ * The glob test behind `matches`: `*` is any run of characters, `?` is one, both including line breaks.
+ * It must match the whole value. Only the latest `*` is ever retried, so the worst case is
+ * glob length × value length; a RegExp would backtrack through every `*`.
+ */
+function matchesGlob(glob: string, value: string): boolean {
+  let g = 0;
+  let v = 0;
+  /** The latest `*` in the glob, and where in the value the text after it was last tried. */
+  let star = -1;
+  let resume = 0;
+  while (v < value.length) {
+    // `*` goes first: the value may contain a literal `*` too.
+    if (glob[g] === '*') {
+      star = g++;
+      resume = v;
+    } else if (g < glob.length && (glob[g] === '?' || glob[g] === value[v])) {
+      g++;
+      v++;
+    } else if (star !== -1) {
+      // Let the `*` take one more character and try the rest again.
+      g = star + 1;
+      v = ++resume;
+    } else {
+      return false;
+    }
+  }
+  while (glob[g] === '*') g++;
+  return g === glob.length;
 }
 
 /**
@@ -447,8 +468,9 @@ function parseCondition(
     const reference = { name: token.text, ...token.at };
     const operator = peek();
     // `not editor` reads like a test of `not`; say what was meant instead.
-    if (spelledOut(token) && (operator?.kind === 'name' || operator?.kind === '(' || operator?.kind === '!')) {
-      fail(spelledOut(token)!, token);
+    const instead = spelledOut(token);
+    if (instead && (operator?.kind === 'name' || operator?.kind === '(' || operator?.kind === '!')) {
+      fail(instead, token);
     }
     checkName(token.text, (message) => fail(message, token));
     if (operator?.kind === '==' || operator?.kind === '!=') {
@@ -457,7 +479,7 @@ function parseCondition(
     }
     if (operator?.text === 'matches') {
       next++;
-      return { type: 'matches', pattern: globPattern(value('matches')), ...reference };
+      return { type: 'matches', glob: value('matches'), ...reference };
     }
     if (operator?.text === 'in') {
       next++;
@@ -470,7 +492,8 @@ function parseCondition(
         if (peek()?.kind === ']') break;
         values.push(value('the comma'));
       }
-      if (peek()?.kind !== ']') fail(peek() ? `Expected , or ] before ${peek()!.text}` : 'Unclosed [: add a matching ]');
+      const close = peek();
+      if (close?.kind !== ']') fail(close ? `Expected , or ] before ${close.text}` : 'Unclosed [: add a matching ]');
       next++;
       return { type: 'in', values, ...reference };
     }

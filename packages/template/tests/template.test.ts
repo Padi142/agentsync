@@ -180,6 +180,27 @@ describe('render', () => {
       expect(show('machine.hostname matches "*"', hostname('line\nbreak'))).toBe('yes');
     });
 
+    it.each([
+      ['*ab?', 'abxabab-', true],
+      ['*ab*ba*', 'aba', false],
+      ['a*b*c', 'a-b-c-b-c', true],
+      ['a**', 'a', true],
+      ['*?', '', false],
+      ['a?b', 'a\nb', true],
+      ['A*', 'abc', false],
+      ['*x', '*yx', true],
+    ])('matches the glob %j against %j: %s', (glob, editor, expected) => {
+      expect(show(`editor matches "${glob}"`, on('linux', 'claude', { editor }))).toBe(expected ? 'yes' : 'no');
+    });
+
+    // Sized so a backtracking RegExp overruns the test timeout but still finishes, failing instead of hanging.
+    it('rejects a glob with many wildcards without backtracking through each', () => {
+      const glob = `${'*a'.repeat(10)}*b`;
+      const value = 'a'.repeat(34);
+      expect(show(`editor matches "${glob}"`, on('linux', 'claude', { editor: value }))).toBe('no');
+      expect(show(`editor matches "${glob}"`, on('linux', 'claude', { editor: `${value}b` }))).toBe('yes');
+    });
+
     it('rejects conditions nested deeper than 64', () => {
       expect(validate(`{{if ${'!'.repeat(64)}agent == "x"}}{{end}}`)).toMatchObject({
         message: 'Conditions can only be nested 64 deep',
