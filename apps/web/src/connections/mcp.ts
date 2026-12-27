@@ -1,5 +1,5 @@
 import {
-  Client, StreamableHTTPClientTransport, UnauthorizedError, type OAuthClientProvider, type StoredOAuthTokens,
+  Client, OAuthError, StreamableHTTPClientTransport, UnauthorizedError, type OAuthClientProvider, type StoredOAuthTokens,
 } from '@modelcontextprotocol/client';
 import type { StoredTool } from '../db/schema';
 import type { ConnectionSecret } from './secret';
@@ -122,6 +122,16 @@ async function withClient<T>(server: McpServer, work: (client: Client) => Promis
     await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
     return await work(client);
   } catch (error) {
+    if (error instanceof OAuthError) {
+      // The sign-in server turned the tokens down. Without them, the SDK starts a new sign-in. Nothing ran yet: a
+      // server that asks for a sign-in hasn't taken the request.
+      if (server.secret.tokens) {
+        delete server.secret.tokens;
+        return await withClient(server, work);
+      }
+      // Its own message can quote a credential, and this one reaches agents and the log.
+      throw new Error('its sign-in server turned the request down');
+    }
     if (provider?.authorizeUrl || error instanceof UnauthorizedError) throw new SignInNeeded(provider?.authorizeUrl ?? null);
     throw error;
   } finally {

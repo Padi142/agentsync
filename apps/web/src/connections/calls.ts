@@ -19,6 +19,11 @@ const POLL_MS = 2000;
 const LOG_CHARS = 5000;
 const RECENT = 50;
 
+/** Arguments as JSON with sorted keys, so that the same call reads the same however its agent wrote it. */
+const canonicalJson = (args: Record<string, unknown>) => JSON.stringify(args, (_, value: unknown) =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value);
+
 /** The status now: a stored `waiting` or `running` can have run out. */
 function statusOf(row: Pick<CallRow, 'status' | 'expiresAt' | 'updatedAt'>, now = Date.now()): LoggedCall['status'] {
   if (row.status === 'waiting' && row.expiresAt && row.expiresAt.getTime() <= now) return 'expired';
@@ -117,7 +122,7 @@ export function toolCallsService(env: Env) {
     /** Call a tool for an agent, or hold the call if the owner wants to approve it. */
     async call(agent: Agent, connectionName: string, toolName: string, args: Record<string, unknown>): Promise<ToolCall> {
       const target = await connections.target(agent.keyId, connectionName, toolName);
-      const json = JSON.stringify(args);
+      const json = canonicalJson(args);
       const waits = target.tool.access === 'ask';
       const asked = newRow(agent, target, json, true);
       if (waits && await addWaiting(asked)) return answer(asked);

@@ -122,17 +122,17 @@ describe('a call that needs approval', () => {
     const { key, agentKey } = await alice.agentKeys.create({ name: 'Dot' });
     const { connection } = await alice.connections.create({ name: 'mail', url: MCP_URL, header: { name: 'Authorization', value: SECRET } });
     await alice.connections.update({ connectionId: connection.id, keyIds: [agentKey.id] });
-    const send = async (args = { to: 'bob' }) => (await request(key, TOOL_ROUTES.tool('mail', 'send'), args)).json() as Promise<ToolCall>;
+    const send = async (args: object = { to: 'bob', text: { a: 1, b: 2 } }) => (await request(key, TOOL_ROUTES.tool('mail', 'send'), args)).json() as Promise<ToolCall>;
     const look = async (id: string) => (await request(key, TOOL_ROUTES.call(id))).json() as Promise<ToolCall>;
     return { alice, key, connection, send, look };
   }
 
   it('runs once, when its owner approves it, however often the agent sends it', async () => {
     const { alice, send, look } = await setUp();
-    const [{ id, status }, again] = await Promise.all([send(), send()]);
+    const [{ id, status }, again] = await Promise.all([send(), send({ text: { b: 2, a: 1 }, to: 'bob' })]);
     expect(status).toBe('waiting');
     expect(again.id).toBe(id);
-    expect((await alice.toolCalls.list()).waiting).toMatchObject([{ id, agent: 'Dot', connection: 'mail', tool: 'send', args: '{"to":"bob"}' }]);
+    expect((await alice.toolCalls.list()).waiting).toMatchObject([{ id, agent: 'Dot', connection: 'mail', tool: 'send', args: '{"text":{"a":1,"b":2},"to":"bob"}' }]);
     await expect(browser('bob').toolCalls.decide({ callId: id, approve: true })).rejects.toMatchObject({ code: 'NOT_WAITING' });
     expect(calls).toEqual([]);
 
