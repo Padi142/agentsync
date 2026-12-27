@@ -89,8 +89,9 @@ export function fakeServer() {
     return machine;
   };
   const own = (token: string | undefined, machineId: string) => {
-    if (machineOf(token).id !== machineId) throw new ORPCError('NOT_FOUND');
-    return state.machines.get(machineId)!;
+    const machine = machineOf(token);
+    if (machine.id !== machineId) throw new ORPCError('NOT_FOUND');
+    return machine;
   };
   const variablesOf = (machineId: string) =>
     state.variables.get(machineId) ?? { variables: {}, revision: 0 };
@@ -447,9 +448,12 @@ export function fakeServer() {
       return Response.json({ partNumber: Number(partNumber), etag: sha256(bytes) });
     }
     const { path, sha256: claimed, parts } = spaceUploadCompleteSchema.parse(await request.json());
-    const chunks = parts.map(({ partNumber: n, etag }) => upload.parts.get(n)?.length && sha256(upload.parts.get(n)!) === etag ? upload.parts.get(n)! : null);
-    if (chunks.some((chunk) => chunk === null)) return fail('INVALID_REQUEST', 'A part is missing or its ETag is wrong.');
-    const bytes = new Uint8Array(Buffer.concat(chunks as Uint8Array[]));
+    const chunks = parts.flatMap(({ partNumber: n, etag }) => {
+      const part = upload.parts.get(n);
+      return part?.length && sha256(part) === etag ? [part] : [];
+    });
+    if (chunks.length !== parts.length) return fail('INVALID_REQUEST', 'A part is missing or its ETag is wrong.');
+    const bytes = new Uint8Array(Buffer.concat(chunks));
     if (sha256(bytes) !== claimed) return fail('INVALID_REQUEST', 'sha256 does not match the uploaded parts.');
     state.uploads.delete(decodeURIComponent(uploadId));
     return store(space, path, bytes, upload.contentType);

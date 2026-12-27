@@ -1,15 +1,4 @@
-import type { AuditRisk, Audits } from '@agentsync/contract';
-
-const order: readonly AuditRisk[] = ['safe', 'low', 'medium', 'high', 'critical'];
-
-/** The worst verdict of the three, or `null` if there is none. */
-export function worstRisk(audits: Audits): AuditRisk | null {
-  const risks = [audits.gen, audits.socket, audits.snyk].flatMap((audit) => (audit ? [audit.risk] : []));
-  return risks.length ? risks.reduce((worst, risk) => (order.indexOf(risk) > order.indexOf(worst) ? risk : worst)) : null;
-}
-
-/** High or Critical: an automatic update holds it back, and a manual one asks "Update anyway". */
-export const isRisky = (audits: Audits) => order.indexOf(worstRisk(audits) ?? 'safe') >= order.indexOf('high');
+import type { Audits } from '@agentsync/contract';
 
 /**
  * Whether skills.sh audited the newest version of a folder. Its verdicts are per skill, not per commit,
@@ -24,4 +13,5 @@ export function isAudited(audits: Audits, pushedAt: Date | null): boolean {
 }
 
 /** An automatic update moves a Pin only to an audited version rated below High. */
-export const mayAutoUpdate = (audits: Audits, pushedAt: Date | null) => isAudited(audits, pushedAt) && !isRisky(audits);
+export const mayAutoUpdate = (audits: Audits, pushedAt: Date | null) =>
+  isAudited(audits, pushedAt) && [audits.gen, audits.socket, audits.snyk].every((audit) => audit?.risk !== 'high' && audit?.risk !== 'critical');

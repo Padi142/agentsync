@@ -8,6 +8,7 @@ import type { Context, Outcome } from '../context.js';
 import { CliError, describeError, EXIT, exitCodeFor, usage } from '../exit.js';
 import { expandHome } from '../paths.js';
 import { machineClient } from '../session.js';
+import { plural } from '../style.js';
 import { readerClient, writerClient, type ReaderClient, type WriterClient } from '../spaces/http.js';
 import {
   checkLimits, contentTypeFor, formatBytes, hashFile, isText, localHash, localPath, readRange, removeLocal, sha256, walkDirectory, writeLocal,
@@ -24,8 +25,6 @@ export interface SpaceFlags {
   watch: boolean;
 }
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-
 /** Files moved at once, so a directory of small files doesn't upload one round-trip at a time. */
 const PARALLEL = 4;
 
@@ -36,7 +35,7 @@ async function inPool<T, R>(items: readonly T[], work: (item: T) => Promise<R>):
   const worker = async () => {
     while (next < items.length) {
       const index = next++;
-      results[index] = await work(items[index]!);
+      results[index] = await work(items[index]);
     }
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, worker));
@@ -225,7 +224,7 @@ async function put(ctx: Context, flags: SpaceFlags): Promise<Outcome> {
   const path = remotePathOf(remote ?? basename(abs));
   checkLimits([{ path, size: info.size }]);
   const [file] = await ctx.during(`Uploading ${path}…`, () => upload(ctx, writerFor(ctx, flags, spaceId), [{ path, abs, size: info.size }]));
-  ctx.success(`Uploaded ${path} (${formatBytes(file!.size)})`);
+  ctx.success(`Uploaded ${path} (${formatBytes(file.size)})`);
   return { data: { file } };
 }
 

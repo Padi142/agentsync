@@ -33,22 +33,25 @@ export function getSkillRow(env: Pick<Env, 'DB'>, userId: string, skillId: strin
   return createDb(env).select().from(skill).where(and(eq(skill.id, skillId), eq(skill.userId, userId))).get();
 }
 
+/** `items` in groups small enough to bind in one statement: D1 allows at most 100 parameters. */
+const chunks = <T>(items: T[]) => Array.from({ length: Math.ceil(items.length / 90) }, (_, i) => items.slice(i * 90, (i + 1) * 90));
+
 /** The chosen Machines of each Skill with `assignment = 'chosen'`. */
 export async function chosenMachines(env: Pick<Env, 'DB'>, skillIds: string[]): Promise<Map<string, string[]>> {
   const chosen = new Map<string, string[]>();
-  if (!skillIds.length) return chosen;
-  const rows = await createDb(env).select().from(skillMachine).where(inArray(skillMachine.skillId, skillIds)).all();
-  for (const row of rows) chosen.set(row.skillId, [...(chosen.get(row.skillId) ?? []), row.machineId]);
+  const rows = await Promise.all(chunks(skillIds).map((ids) =>
+    createDb(env).select().from(skillMachine).where(inArray(skillMachine.skillId, ids)).all()));
+  for (const row of rows.flat()) chosen.set(row.skillId, [...(chosen.get(row.skillId) ?? []), row.machineId]);
   return chosen;
 }
 
 /** The installed hashes of every Pin each Skill has had, the current one included. */
 export async function pinHashes(env: Pick<Env, 'DB'>, skillIds: string[]): Promise<Map<string, Set<string>>> {
   const hashes = new Map<string, Set<string>>();
-  if (!skillIds.length) return hashes;
-  const rows = await createDb(env).select({ skillId: skillPinMove.skillId, hash: skillPinMove.toInstalledHash })
-    .from(skillPinMove).where(inArray(skillPinMove.skillId, skillIds)).all();
-  for (const row of rows) hashes.set(row.skillId, (hashes.get(row.skillId) ?? new Set()).add(row.hash));
+  const rows = await Promise.all(chunks(skillIds).map((ids) =>
+    createDb(env).select({ skillId: skillPinMove.skillId, hash: skillPinMove.toInstalledHash })
+      .from(skillPinMove).where(inArray(skillPinMove.skillId, ids)).all()));
+  for (const row of rows.flat()) hashes.set(row.skillId, (hashes.get(row.skillId) ?? new Set()).add(row.hash));
   return hashes;
 }
 
@@ -170,7 +173,7 @@ export async function movePin(
        WHERE id = ? AND pin_commit = ?`,
     ).bind(to.commit, to.treeSha, to.installedHash, to.committedAt, JSON.stringify(newer), newer.length ? 1 : 0, skillId, from),
   ]);
-  return recorded!.meta.changes === 1;
+  return recorded.meta.changes === 1;
 }
 
 /**
@@ -254,12 +257,10 @@ export async function setExclusions(env: Pick<Env, 'DB'>, userId: string, repo: 
   const db = createDb(env);
   const source = repo.toLowerCase();
   const unique = [...new Set(names)];
-  if (!unique.length) return;
   if (!ignored) {
     const remove = (names: string[]) => db.delete(skillExclusion).where(and(eq(skillExclusion.userId, userId), eq(skillExclusion.repo, source), inArray(skillExclusion.name, names)));
-    // D1 allows at most 100 bound parameters per statement.
-    const remaining = Array.from({ length: Math.ceil(unique.length / 90) - 1 }, (_, i) => unique.slice((i + 1) * 90, (i + 2) * 90));
-    await db.batch([remove(unique.slice(0, 90)), ...remaining.map(remove)]);
+    const [first, ...rest] = chunks(unique);
+    if (first) await db.batch([remove(first), ...rest.map(remove)]);
     return;
   }
   const rows = await listSkillRows(env, userId);
@@ -271,12 +272,6 @@ export async function setExclusions(env: Pick<Env, 'DB'>, userId: string, repo: 
     db.insert(skillExclusion).values({ userId, repo: source, name: first }).onConflictDoNothing(),
     ...rest.map((name) => db.insert(skillExclusion).values({ userId, repo: source, name }).onConflictDoNothing()),
   ]);
-}
-
-/** A folder's hashes at a commit, if a previous call fetched them. */
-export function cachedFolderVersion(env: Pick<Env, 'DB'>, repoId: number, commit: string, path: string) {
-  return createDb(env).select().from(skillFolderVersion)
-    .where(and(eq(skillFolderVersion.repoId, repoId), eq(skillFolderVersion.commit, commit), eq(skillFolderVersion.path, path))).get();
 }
 
 /** Every cached version of a folder by commit, in one query however long its history is. */

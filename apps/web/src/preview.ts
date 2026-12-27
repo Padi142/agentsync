@@ -26,8 +26,7 @@ export function renderMarked(template: string, context: RenderContext): MarkedRe
   const ranges: MarkedRange[] = [];
   let text = '';
   let start = -1;
-  for (let i = 0; i < marked.text.length; i++) {
-    const char = marked.text[i]!;
+  for (const char of marked.text) {
     if (char === OPEN) start = text.length;
     else if (char === CLOSE) ranges.push({ start, end: text.length, name: names[ranges.length] ?? '' });
     else text += char;

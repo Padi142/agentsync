@@ -18,18 +18,19 @@ export function ownVariables(variables: readonly Record<string, string>[], machi
  * OS and agent there is. `variables` holds each Machine's Variables, in `machines` order.
  */
 export function conditionValues(machines: readonly Machine[], variables: readonly Record<string, string>[] = []) {
-  const values: Record<string, Suggestion[]> = {
+  // No prototype: a Variable may be called `constructor` or `__proto__`.
+  const values: Record<string, Suggestion[]> = Object.assign(Object.create(null), {
     'machine.nickname': tally(machines.map((m) => [m.nickname, m.hostname]), (on) => `Hostname ${on.join(', ')}`),
     'machine.hostname': tally(machines.map((m) => [m.hostname, m.nickname]), listMachines),
     'machine.os': tally(machines.map((m) => [m.os, m.nickname]), listMachines, machineOsSchema.options),
     agent: tally(
       machines.flatMap((m) => [...new Set(m.targets.map((t) => t.agent))].map((agent) => [agent, m.nickname] as const)),
       listMachines, AGENTS),
-  };
+  });
   for (const name of ownNames(variables)) {
     const set = machines.flatMap((m, i) => {
-      const value = variables[i]?.[name];
-      return value === undefined ? [] : [[value, m.nickname] as const];
+      const own = variables[i];
+      return own && Object.hasOwn(own, name) ? [[own[name], m.nickname] as const] : [];
     });
     values[name] = tally(set, (on) => `Set on ${listMachines(on)}`);
   }

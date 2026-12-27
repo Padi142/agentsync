@@ -1,8 +1,9 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { Target } from '@agentsync/contract';
 import type { Io } from './io.js';
 import { expandHome, tildify } from './paths.js';
+import { canonicalPath } from './skills/state.js';
 
 /** An agent AgentSync knows how to set up: where it reads Global Instructions, skills and hooks. */
 export interface Agent {
@@ -59,14 +60,6 @@ const isDirectory = (path: string): boolean => {
     return statSync(path).isDirectory();
   } catch {
     return false;
-  }
-};
-
-const canonicalPath = (path: string): string => {
-  try {
-    return realpathSync(path);
-  } catch {
-    return resolve(path);
   }
 };
 
@@ -135,6 +128,11 @@ export function detectClaudeHomes(io: Io): string[] {
   return unique;
 }
 
+/** Every agent reads its Global Instructions from `instructionsFile` in its config directory. */
+function instructions(this: Agent, io: Io, homeDir?: string): string {
+  return join(homeDir ?? this.home(io), this.instructionsFile);
+}
+
 export const AGENTS: readonly Agent[] = [
   {
     id: 'claude',
@@ -143,9 +141,7 @@ export const AGENTS: readonly Agent[] = [
     instructionsFile: 'CLAUDE.md',
     home: (io) => (io.env.CLAUDE_CONFIG_DIR?.trim() ? expandHome(io.env.CLAUDE_CONFIG_DIR.trim(), io) : join(io.home, '.claude')),
     detect: (io) => detectClaudeHomes(io).length > 0,
-    instructions(io, homeDir) {
-      return join(homeDir ?? this.home(io), this.instructionsFile);
-    },
+    instructions,
     skillsDir(io, homeDir) {
       return join(homeDir ?? this.home(io), 'skills');
     },
@@ -167,9 +163,7 @@ export const AGENTS: readonly Agent[] = [
     detect(io) {
       return existsSync(this.home(io));
     },
-    instructions(io, homeDir) {
-      return join(homeDir ?? this.home(io), this.instructionsFile);
-    },
+    instructions,
     // Codex reads user skills from ~/.agents/skills, not from its own home.
     skillsDir: (io) => join(io.home, '.agents', 'skills'),
     hooksFile(io, homeDir) {
@@ -191,9 +185,7 @@ export const AGENTS: readonly Agent[] = [
     detect(io) {
       return existsSync(this.home(io));
     },
-    instructions(io, homeDir) {
-      return join(homeDir ?? this.home(io), this.instructionsFile);
-    },
+    instructions,
     // pi reads user skills from ~/.agents/skills too, so it shares Codex's copy.
     skillsDir: (io) => join(io.home, '.agents', 'skills'),
     // pi has no hook config. An extension runs the hook, and pi awaits it before reading AGENTS.md.
@@ -217,9 +209,7 @@ export const AGENTS: readonly Agent[] = [
     detect(io) {
       return existsSync(this.home(io));
     },
-    instructions(io, homeDir) {
-      return join(homeDir ?? this.home(io), this.instructionsFile);
-    },
+    instructions,
     // OpenCode reads user skills from ~/.agents/skills too, so it shares Codex's copy.
     skillsDir: (io) => join(io.home, '.agents', 'skills'),
     // OpenCode has no hook config. A plugin runs the hook, and OpenCode awaits it before the first request.
@@ -245,9 +235,7 @@ export const AGENTS: readonly Agent[] = [
       ['config', 'antigravity', 'antigravity-cli', 'antigravity-ide'].some((sub) =>
         existsSync(join(io.home, '.gemini', sub)),
       ),
-    instructions(io, homeDir) {
-      return join(homeDir ?? this.home(io), this.instructionsFile);
-    },
+    instructions,
     // Antigravity reads global skills from ~/.gemini/config/skills, not ~/.agents/skills.
     skillsDir(io, homeDir) {
       return join(homeDir ?? this.home(io), 'skills');

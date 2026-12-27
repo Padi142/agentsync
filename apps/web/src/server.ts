@@ -36,11 +36,27 @@ const isApiPath = (pathname: string) =>
   pathname === '/llms.txt' ||
   /^\/docs\/[a-z-]+\.md$/.test(pathname);
 
+/**
+ * The public pages whose agent visits are recorded: the landing page and the docs (also as `.md`). An
+ * allowlist, because the path is sent to Databuddy: a Share Link's token is a secret, and app and API paths
+ * hold private ids.
+ */
+const TRACKED_PATH = /^\/(?:docs(?:\/[a-z-]+(?:\.md)?)?\/?)?$/;
+
+/** `request` as Databuddy may see it: without a `Referer`, which can name a Share Link the agent came from. */
+function withoutReferer(request: Request) {
+  const headers = new Headers(request.headers);
+  headers.delete('Referer');
+  return new Request(request.url, { method: request.method, headers });
+}
+
 const app = createServerEntry({
   fetch(request, env) {
-    // Crawlers like GPTBot and ClaudeBot never run JavaScript, so they are recorded here.
-    waitUntil(trackAgents(request, { websiteId: (env as Env).DATABUDDY_WEBSITE_ID }));
     const { pathname } = new URL(request.url);
+    // Crawlers like GPTBot and ClaudeBot never run JavaScript, so they are recorded here.
+    if (TRACKED_PATH.test(pathname)) {
+      waitUntil(trackAgents(withoutReferer(request), { websiteId: (env as Env).DATABUDDY_WEBSITE_ID }));
+    }
 
     if (isApiPath(pathname) || spacesRoute(pathname, request.headers.get('Accept')) === 'api') {
       const response = Promise.resolve(api.fetch(request, env as Env));

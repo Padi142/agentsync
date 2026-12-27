@@ -3,7 +3,7 @@ import { deleteConfig } from '../config.js';
 import type { Context, Outcome } from '../context.js';
 import { uninstallHooks } from '../hooks.js';
 import { tildify } from '../paths.js';
-import { machineClient, machineId } from '../session.js';
+import { machineSession } from '../session.js';
 import { uninstallSkills } from '../skill.js';
 import { deleteSkillsState, readSkillsState } from '../skills/state.js';
 
@@ -13,7 +13,8 @@ import { deleteSkillsState, readSkillsState } from '../skills/state.js';
  */
 export async function logout(ctx: Context): Promise<Outcome> {
   try {
-    await machineClient(ctx).machines.revoke({ machineId: machineId(ctx) });
+    const { client, machineId } = machineSession(ctx);
+    await client.machines.revoke({ machineId });
   } catch (error) {
     // Already revoked, e.g. from the web app: nothing left to do on the server.
     if (!(error instanceof ORPCError && (error.code === 'UNAUTHORIZED' || error.code === 'NOT_FOUND'))) throw error;

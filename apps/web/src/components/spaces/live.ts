@@ -45,12 +45,6 @@ export function liveReducer(state: Loaded, action: LiveAction): Loaded {
   }
 }
 
-/** Wait before reconnect `attempt` (from 0): 1 s, doubling, at most 30 s. */
-export const reconnectDelay = (attempt: number) => Math.min(30_000, 1000 * 2 ** attempt);
-
-export const socketUrl = (shareToken: string, location: Pick<Location, 'protocol' | 'host'> = window.location) =>
-  `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${SPACE_PUBLIC_ROUTES.ws(shareToken)}`;
-
 /**
  * A Share Link's Space, kept current over its WebSocket. Each (re)connect fetches the Space again,
  * so nothing missed while disconnected stays stale; so does a refused connection, which may mean the
@@ -65,12 +59,29 @@ export function useLiveSpace(shareToken: string, initial: Loaded) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     let stopped = false;
-    const refresh = () => loadPublicSpace(shareToken).then(
-      (loaded) => { if (!stopped) dispatch({ type: 'loaded', loaded }); },
-      () => {}, // The next reconnect tries again.
-    );
+    // The newest fetch, and the events since it began. A fetched Space may be older than those, so they
+    // are applied again on top of it; an earlier fetch that answers late is dropped.
+    let latest = 0;
+    let since: SpaceEvent[] | null = null;
+    const refresh = () => {
+      const id = ++latest;
+      const buffered: SpaceEvent[] = [];
+      since = buffered;
+      return loadPublicSpace(shareToken).then(
+        (loaded) => {
+          if (stopped || id !== latest) return;
+          since = null;
+          dispatch({ type: 'loaded', loaded });
+          for (const event of buffered) dispatch({ type: 'event', event });
+        },
+        () => {
+          if (id === latest) since = null;
+        }, // The next reconnect tries again.
+      );
+    };
     const connect = () => {
-      const ws = socket = new WebSocket(socketUrl(shareToken));
+      const { protocol, host } = window.location;
+      const ws = socket = new WebSocket(`${protocol === 'https:' ? 'wss' : 'ws'}://${host}${SPACE_PUBLIC_ROUTES.ws(shareToken)}`);
       let opened = false;
       ws.onopen = () => {
         opened = true;
@@ -85,13 +96,16 @@ export function useLiveSpace(shareToken: string, initial: Loaded) {
           return;
         }
         const parsed = spaceEventSchema.safeParse(data);
-        if (parsed.success) dispatch({ type: 'event', event: parsed.data });
+        if (!parsed.success) return;
+        since?.push(parsed.data);
+        dispatch({ type: 'event', event: parsed.data });
       };
       ws.onclose = () => {
         if (stopped) return;
         // A refused upgrade may mean the link stopped working: ask, rather than retry forever.
         if (!opened) void refresh();
-        timer = setTimeout(connect, reconnectDelay(attempt++));
+        // 1 s, doubling, at most 30 s.
+        timer = setTimeout(connect, Math.min(30_000, 1000 * 2 ** attempt++));
       };
     };
     connect();

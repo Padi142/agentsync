@@ -65,12 +65,18 @@ function runSkills(args: string[], env?: Record<string, string>): Promise<{ code
     });
     let stdout = '';
     let stderr = '';
-    child.stdout.on('data', (chunk) => (stdout += chunk));
-    child.stderr.on('data', (chunk) => (stderr += chunk));
+    // Decoded as streams, so a character split across chunks stays whole.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => (stdout += chunk));
+    child.stderr.on('data', (chunk: string) => (stderr += chunk));
     child.on('error', reject);
     child.on('close', (code) => resolve({ code: code ?? 1, stdout, stderr }));
   });
 }
+
+/** Timers of `io.sleep` still running. A sleep abandoned by Ctrl+C must not keep the process alive. */
+const sleeping = new Set<NodeJS.Timeout>();
 
 const io: Io = {
   home: homedir(),
@@ -86,7 +92,14 @@ const io: Io = {
   // $EDITOR may carry arguments, such as `code --wait`, so it runs through the shell.
   edit: (file) => wait(`${process.env.VISUAL || process.env.EDITOR || 'vi'} ${quote(file)}`, [], true),
   launchAgent: (agent, args) => wait(agent, args, false),
-  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleep: (ms) =>
+    new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        sleeping.delete(timer);
+        resolve();
+      }, ms);
+      sleeping.add(timer);
+    }),
   runSkills,
   get self() {
     return selfCommand();
@@ -94,3 +107,4 @@ const io: Io = {
 };
 
 process.exitCode = await run(process.argv.slice(2), io);
+for (const timer of sleeping) clearTimeout(timer);

@@ -257,7 +257,7 @@ Examples:
 Revoke this Machine and remove its token, plus the hooks and skill files AgentSync installed
 that nobody changed. Targets and installed Skills stay.`,
 };
-COMMAND_HELP.login = COMMAND_HELP.init!;
+COMMAND_HELP.login = COMMAND_HELP.init;
 
 /** The help for `words` (a command and maybe an action), most specific first; the root help otherwise. */
 function helpFor(words: string[]): string {

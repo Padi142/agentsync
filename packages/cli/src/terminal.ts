@@ -41,18 +41,18 @@ async function numbered<T extends string>(message: string, choices: Choice<T>[],
     const answer = await line(`Choose ${hint}, or press Enter for the default: `);
     if (!answer) return initial;
     const picked = answer.split(/[\s,]+/).map((part) => choices[Number(part) - 1]);
-    if (picked.every((choice) => choice) && (many || picked.length === 1)) return picked.map((choice) => choice!.value);
+    if (picked.every((choice) => choice) && (many || picked.length === 1)) return picked.map((choice) => choice.value);
     process.stderr.write(`Please answer ${hint}.\n`);
   }
 }
 
 export const terminal: Pick<Io, 'select' | 'multiselect' | 'text' | 'progress'> = {
   async select(message, choices, initial, style) {
-    if (style.plain) return (await numbered(message, choices, [initial], false))[0]!;
+    if (style.plain) return (await numbered(message, choices, [initial], false))[0];
     monochrome(style);
     const clack = await import('@clack/prompts');
     const options = choices.map(({ value, label, hint }) => ({ value, label, ...(hint ? { hint } : {}) }));
-    const answer = await clack.select({ message, options: options as never, initialValue: initial, output: process.stderr });
+    const answer = await clack.select<string>({ message, options, initialValue: initial, output: process.stderr });
     if (clack.isCancel(answer)) throw cancelled();
     return answer as typeof initial;
   },
@@ -61,9 +61,9 @@ export const terminal: Pick<Io, 'select' | 'multiselect' | 'text' | 'progress'> 
     monochrome(style);
     const clack = await import('@clack/prompts');
     const options = choices.map(({ value, label, hint }) => ({ value, label, ...(hint ? { hint } : {}) }));
-    const answer = await clack.multiselect({
+    const answer = await clack.multiselect<string>({
       message,
-      options: options as never,
+      options,
       initialValues: initial,
       required: false,
       output: process.stderr,
@@ -89,7 +89,7 @@ export const terminal: Pick<Io, 'select' | 'multiselect' | 'text' | 'progress'> 
       output: process.stderr,
     });
     if (clack.isCancel(answer)) throw cancelled();
-    return (answer ?? '').trim();
+    return answer.trim();
   },
   progress(text, style): Progress {
     monochrome(style);

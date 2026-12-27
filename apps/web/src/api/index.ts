@@ -2,15 +2,16 @@ import { onError, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { router, createRPCContext } from './router';
+import { router } from './router';
 import { spacesApi } from './spaces';
 import { toolsApi } from './tools';
 import {
   getAppOrigin, handleLogin, handleCallback, handleLogout, handleEmailStart, handleEmailVerify, getSession,
   type AuthSession,
 } from '../auth';
-import { docMarkdown, llmsTxt } from '../docs';
+import { findDoc, llmsTxt } from '../docs';
 import type { Env } from '../env';
+import { isSpacesApiPath } from '../spaces/routing';
 
 type HonoEnv = { Bindings: Env };
 const rpcHandler = new RPCHandler(router, {
@@ -20,7 +21,7 @@ export const api = new Hono<HonoEnv>();
 
 /** The agent guide for a path under the HTTP routes agents call with a key, or `null` for any other path. */
 const agentGuide = (path: string) =>
-  path === '/api/spaces' || path.startsWith('/api/spaces/') ? '/docs/spaces-api.md'
+  isSpacesApiPath(path) ? '/docs/spaces-api.md'
     : path === '/api/tools' || path.startsWith('/api/tools/') || path.startsWith('/api/tool-calls/') ? '/docs/tools-api.md' : null;
 
 api.use('*', async (c, next) => {
@@ -63,13 +64,14 @@ api.use('/rpc/*', async (c, next) => {
   });
   const { matched, response } = await rpcHandler.handle(c.req.raw, {
     prefix: '/rpc',
-    context: createRPCContext(c.req.raw, c.env, loadSession),
+    context: { env: c.env, request: c.req.raw, session: loadSession },
   });
   if (matched) return c.newResponse(response.body, response);
   await next();
 });
+// A docs page as plain Markdown for agents, with `<SERVER_URL>` filled in.
 api.get('/docs/:file{[a-z-]+\\.md}', (c) => {
-  const body = docMarkdown(c.req.param('file').slice(0, -3), getAppOrigin(c.env));
+  const body = findDoc(c.req.param('file').slice(0, -3))?.body.replaceAll('<SERVER_URL>', getAppOrigin(c.env));
   return body === undefined ? c.notFound() : c.body(body, 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
 });
 api.get('/llms.txt', (c) => c.body(llmsTxt(getAppOrigin(c.env)), 200, { 'Content-Type': 'text/plain; charset=utf-8' }));

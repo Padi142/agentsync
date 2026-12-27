@@ -63,6 +63,18 @@ function completionAt(value: string, caret: number): Completion | null {
   return lead !== '' && (head === '' || /(&&|\|\|)$/.test(head)) ? { ...at(query), kind: 'condition' } : null;
 }
 
+/**
+ * How much after the caret belongs to the value being typed, and whether its closing quote is there.
+ * The next quote on the line may instead open a later value, or sit outside this Expression. Then this
+ * value isn't closed yet, and only the rest of its word is taken, so nothing after it is lost.
+ */
+function valueAfter(rest: string): { length: number; quoted: boolean } {
+  const toQuote = /^([^"\n]*)"/.exec(rest)?.[1];
+  const closes = toQuote !== undefined && !toQuote.includes('}}') && !/(?:[!=]=|\bmatches|\[|,)\s*$/.test(toQuote);
+  if (closes) return { length: toQuote.length, quoted: true };
+  return { length: /^[^\s"\]}),&|]*/.exec(rest)?.[0].length ?? 0, quoted: false };
+}
+
 /** Replace the textarea's `from`–`to` with `text` the way typing would, so undo still works. */
 function insert(textarea: HTMLTextAreaElement, from: number, to: number, text: string, onChange: (value: string) => void,
   caret = from + text.length) {
@@ -154,11 +166,11 @@ export function CodeEditor({ ref, value, onChange, marks = [], label, readOnly =
     const { from, kind } = completion;
     setActive(0);
     if (kind === 'value') {
-      // Replace the whole value up to its closing quote, then close what is still open.
-      const to = caret + /^[^"\n]*/.exec(value.slice(caret))![0].length;
-      const quoted = value[to] === '"';
-      // A list may go on, so only its value is closed there.
-      const closed = completion.inList || /^\s*\}\}/.test(value.slice(to));
+      // Replace the whole value, then close what is still open.
+      const { length, quoted } = valueAfter(value.slice(caret));
+      const to = caret + length;
+      // A list may go on, and so may the condition, so only the value is closed there.
+      const closed = completion.inList || /^\s*(?:\}\}|&&|\|\||\))/.test(value.slice(to));
       const text = quoted ? suggestion.name : `${suggestion.name}"${closed ? '' : '}}'}`;
       // Leave the caret past the closing quote.
       insert(textarea.current, from, to, text, onChange, from + text.length + (quoted ? 1 : 0));
@@ -168,8 +180,8 @@ export function CodeEditor({ ref, value, onChange, marks = [], label, readOnly =
     // Replace the whole name, including any part after the caret, so no old suffix is left behind.
     const to = caret + (/^[\w.]*/.exec(value.slice(caret))?.[0].length ?? 0);
     const rest = value.slice(to);
-    // A condition always compares, so go straight on to its value, where its values are offered.
-    const suffix = kind === 'condition' ? (/^\s*[!=]=/.test(rest) ? '' : ' == "') : /^\s*\}\}/.test(rest) ? '' : '}}';
+    // A condition always compares, so unless it already does, go straight on to its value, where its values are offered.
+    const suffix = kind === 'condition' ? (/^\s*(?:[!=]=|(?:matches|in)\b)/.test(rest) ? '' : ' == "') : /^\s*\}\}/.test(rest) ? '' : '}}';
     insert(textarea.current, from, to, suggestion.name + suffix, onChange);
     // The caret may still sit right after the inserted name; don't offer it again there.
     setDismissed(`${from}:${suggestion.name}`);

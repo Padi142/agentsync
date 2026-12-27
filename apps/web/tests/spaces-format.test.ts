@@ -1,7 +1,9 @@
 import type { PublicSpace } from '@agentsync/contract';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { contentTypeFor } from '../src/spaces/content-type';
 import { spaceDigest } from '../src/spaces/digest';
 import { spacesRoute } from '../src/spaces/routing';
+import { zipStream } from '../src/spaces/zip';
 
 const token = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345';
 const at = new Date('2026-11-20T10:00:00Z');
@@ -95,6 +97,39 @@ ${contents['site/index.html']}
     expect(digest).toContain('  - # doc-29.md');
     expect(digest).not.toContain('  - # doc-30.md');
     expect(digest).not.toContain('## Contents');
+  });
+});
+
+describe('file extensions', () => {
+  it.each([
+    ['docs/a.MD', 'text/markdown; charset=utf-8'],
+    ['v1.md/README', 'text/x-declared'],
+    ['js', 'text/x-declared'],
+    ['a.constructor', 'text/x-declared'],
+    ['.__proto__', 'text/x-declared'],
+  ])('stores %s as %s', (path, expected) => {
+    expect(contentTypeFor(path, 'text/x-declared')).toBe(expected);
+  });
+
+  it('labels a code fence only by a real, known extension', async () => {
+    const paths = ['run.sh', 'sh', 'constructor', 'a.constructor', 'a.__proto__'];
+    const digest = await space(paths.map((path) => file(path, 1, 'text/plain')), Object.fromEntries(paths.map((path) => [path, 'x'])));
+    const fences = Object.fromEntries([...digest.matchAll(/^### (.+)\n\n```(.*)$/gm)].map((match) => [match[1], match[2]]));
+    expect(fences).toEqual({ 'run.sh': 'sh', sh: '', constructor: '', 'a.constructor': '', 'a.__proto__': '' });
+  });
+});
+
+describe('zipStream', () => {
+  it('cancels an opened file when the download stops, before or while reading it', async () => {
+    for (const reads of [1, 2]) {
+      const cancel = vi.fn();
+      const reader = zipStream([{ name: 'a.txt', modified: at }], async () => new ReadableStream<Uint8Array>({
+        pull(controller) { controller.enqueue(new Uint8Array(1)); }, cancel,
+      }, { highWaterMark: 0 })).getReader();
+      for (let i = 0; i < reads; i++) await reader.read();
+      await reader.cancel();
+      expect(cancel, `after ${reads} reads`).toHaveBeenCalledOnce();
+    }
   });
 });
 

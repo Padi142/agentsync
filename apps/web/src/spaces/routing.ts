@@ -11,6 +11,9 @@ export function acceptQuality(accept: string, types: string[]) {
   return best;
 }
 
+/** Whether `pathname` is an account or writer route (`/api/spaces`, `/api/spaces/*`), whose clients read Spaces errors. */
+export const isSpacesApiPath = (pathname: string) => pathname === '/api/spaces' || pathname.startsWith('/api/spaces/');
+
 /**
  * Whether the Worker answers a request under `/s/*`, `/api/spaces/*` or `/api/owner/spaces/*` itself
  * (`api`) or leaves it to TanStack (`app`), or it isn't a Spaces path at all (`null`). Only a browser
@@ -19,8 +22,7 @@ export function acceptQuality(accept: string, types: string[]) {
  * agents asking the same URL for Markdown or JSON, and every suffix and subpath, get the API.
  */
 export function spacesRoute(pathname: string, accept: string | null): 'api' | 'app' | null {
-  if (pathname === '/api/spaces' || pathname.startsWith('/api/spaces/') ||
-      pathname === '/api/owner/spaces' || pathname.startsWith('/api/owner/spaces/')) {
+  if (isSpacesApiPath(pathname) || pathname === '/api/owner/spaces' || pathname.startsWith('/api/owner/spaces/')) {
     return 'api';
   }
   if (!pathname.startsWith('/s/')) return null;

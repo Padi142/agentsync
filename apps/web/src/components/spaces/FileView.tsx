@@ -1,9 +1,9 @@
 import type { SpaceFile } from '@agentsync/contract';
 import { useEffect, useMemo, useState, type CSSProperties, type MouseEvent } from 'react';
 import { defaultUrlTransform, type UrlTransform } from 'react-markdown';
+import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { dirOf, fileKind, formatBytes, rawDirUrl, rawUrl, resolveSpacePath, withBaseHref } from './files';
-import { SpaceIcon } from './SpaceIcon';
 
 export interface FileViewProps {
   origin: string;
@@ -95,14 +95,14 @@ function DownloadCard({ file, href }: { file: SpaceFile; href: string }) {
   const name = file.path.slice(file.path.lastIndexOf('/') + 1);
   return (
     <div className="sv-card">
-      <SpaceIcon name="file" size={28} />
+      <Icon name="file" size={28} />
       <p><strong>{name}</strong><span>{formatBytes(file.size)} · {file.contentType}</span></p>
-      <a className="button" href={href} download={name}><SpaceIcon name="download" />Download</a>
+      <a className="button" href={href} download={name}><Icon name="download" />Download</a>
     </div>
   );
 }
 
-type RawText = { url: string; text: string } | { url: string; error: true };
+type RawText = { text: string } | { error: true };
 
 /** A URL's text. While a new URL loads, it still returns the last one's. */
 function useRawText(url: string): RawText | null {
@@ -111,7 +111,7 @@ function useRawText(url: string): RawText | null {
     let current = true;
     fetch(url)
       .then((response) => (response.ok ? response.text() : Promise.reject(new Error(`HTTP ${response.status}`))))
-      .then((text) => current && setState({ url, text }), () => current && setState({ url, error: true }));
+      .then((text) => current && setState({ text }), () => current && setState({ error: true }));
     return () => { current = false; };
   }, [url]);
   return state;

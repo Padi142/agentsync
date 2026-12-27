@@ -9,12 +9,13 @@ import {
   listSpaceFiles, listUserSpaces, newShareToken, purgeCutoff, putSpaceFile, spacesToPurge, updateSpaceRow, userUsedBytes,
   type SpaceFileRow, type SpaceRow,
 } from '../db/spaces';
+import { sha256Hex } from '../db/machines';
 import type { Env } from '../env';
 import { contentTypeFor } from './content-type';
 import type { SpaceHub } from './hub';
 import { hubStateOf } from './hub-protocol';
 import { spaceDigest } from './digest';
-import { BodyTooLarge, deleteObjectsByPrefix, newObjectKey, objectSha256, readLimited, sha256Hex } from './storage';
+import { BodyTooLarge, deleteObjectsByPrefix, newObjectKey, objectSha256, readLimited } from './storage';
 import { zipStream } from './zip';
 
 /** A Spaces failure with its contract code; the HTTP routes answer it as `{ error: { code, message } }`. */
@@ -40,6 +41,13 @@ export interface SpaceChanges {
   summary?: string | null | undefined;
   expires?: SpaceExpiry | undefined;
   private?: boolean | undefined;
+}
+
+/** A file held in memory, to be written to a Space. */
+export interface NewSpaceFile {
+  path: string;
+  bytes: Uint8Array<ArrayBuffer>;
+  contentType: string | null;
 }
 
 /**
@@ -102,7 +110,8 @@ export function spacesService(env: Env) {
   async function destroy(spaceId: string, options: { expiredBefore?: Date } = {}) {
     if (!await deleteSpaceRow(env, spaceId, options)) return false;
     await deleteObjectsByPrefix(env, `${spaceId}/`);
-    await hub(spaceId, (stub) => stub.close('deleted', Date.now()));
+    // Final, so it outranks every version: `updatedAt` can run ahead of the clock.
+    await hub(spaceId, (stub) => stub.close('deleted', Number.MAX_SAFE_INTEGER));
     return true;
   }
 
@@ -192,7 +201,7 @@ export function spacesService(env: Env) {
   function multipart(row: SpaceRow, uploadId: string) {
     const match = uploadId.match(/^([0-9a-f-]{36})\.(.+)$/);
     if (!match) throw new SpaceError('NOT_FOUND', 'No such upload.');
-    return env.SPACES_BUCKET.resumeMultipartUpload(`${row.id}/${match[1]}`, match[2]!);
+    return env.SPACES_BUCKET.resumeMultipartUpload(`${row.id}/${match[1]}`, match[2]);
   }
 
   /**
@@ -211,7 +220,27 @@ export function spacesService(env: Env) {
   }
 
   return {
-    meta,
+    /**
+     * Fail if `files` can't all go into a new Space of the user: two of them conflict (`a` and `a/b`), or they
+     * pass a size limit. For checking before `create`, whose Write Token a later failure would lose.
+     */
+    async checkNewFiles(userId: string, files: readonly NewSpaceFile[]) {
+      const paths = new Set(files.map((file) => file.path));
+      for (const { path } of files) {
+        for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) {
+          const parent = path.slice(0, slash);
+          if (paths.has(parent)) throw new SpaceError('INVALID_PATH', `${path}: Path "${path}" conflicts with file "${parent}" in the same request.`);
+        }
+      }
+      let space: number = SPACE_LIMITS.spaceBytes;
+      let user = SPACE_LIMITS.userBytes - await userUsedBytes(env, userId);
+      for (const { path, bytes } of files) {
+        const error = limitError(bytes.byteLength, { file: SPACE_LIMITS.partBytes, space, user });
+        if (error) throw new SpaceError(error.code, `${path}: ${error.message}`);
+        space -= bytes.byteLength;
+        user -= bytes.byteLength;
+      }
+    },
 
     async create(userId: string, input: { title: string; summary?: string | undefined; expires?: SpaceExpiry | undefined }): Promise<CreatedSpace> {
       if (await userUsedBytes(env, userId) >= SPACE_LIMITS.userBytes) {
@@ -301,7 +330,7 @@ export function spacesService(env: Env) {
       try {
         bytes = await readLimited(upload.body, Math.min(room.file, room.space, room.user), upload.contentLength);
       } catch (error) {
-        if (error instanceof BodyTooLarge) throw limitError(error.size, room) ?? error;
+        if (error instanceof BodyTooLarge) throw limitError(error.size, room);
         throw error;
       }
       return store(row, path, bytes, upload.contentType, upload.sha256);
@@ -311,7 +340,7 @@ export function spacesService(env: Env) {
      * Write files already in memory (from a JSON body) to `space`, one after another, each checked against
      * the limits like `putFile`. A failure names its file; the files before it stay written.
      */
-    async putFiles(space: SpaceRow, files: readonly { path: string; bytes: Uint8Array<ArrayBuffer>; contentType: string | null }[]) {
+    async putFiles(space: SpaceRow, files: readonly NewSpaceFile[]) {
       const written: SpaceFile[] = [];
       let row = space;
       for (const { path, bytes, contentType } of files) {

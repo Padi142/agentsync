@@ -55,19 +55,23 @@ function MachinePage() {
   }
   const trimmed = name.trim();
   const nameProblem = !trimmed ? 'Give this Machine a nickname.' : trimmed.length > 100 ? 'Use at most 100 characters.' : null;
+  const dirtyName = trimmed !== machine.nickname;
 
   const rename = async (event: FormEvent) => {
     event.preventDefault();
-    if (pending || nameProblem) return;
+    if (pending || nameProblem || !dirtyName) return;
     setPending('rename');
-    const [error, saved] = await safe(rpc.machines.update({ machineId: machine.id, nickname: trimmed }));
-    setPending(null);
-    if (error) return setMachineNotice('Saving the nickname failed. Please try again.');
-    // The loader still holds the old nickname until it refreshes; the input already shows the new one.
-    setName(saved.nickname);
-    setChangedElsewhere(false);
-    setMachineNotice('Nickname saved.');
-    await router.invalidate();
+    try {
+      const [error, saved] = await safe(rpc.machines.update({ machineId: machine.id, nickname: trimmed }));
+      if (error) return setMachineNotice('Saving the nickname failed. Please try again.');
+      setName(saved.nickname);
+      setChangedElsewhere(false);
+      setMachineNotice('Nickname saved.');
+      // Pending until the loader holds the new nickname; before that the input would look edited.
+      await router.invalidate();
+    } finally {
+      setPending(null);
+    }
   };
   const remove = async () => {
     if (pending) return;
@@ -87,7 +91,6 @@ function MachinePage() {
     await navigate({ to: '/machines', search: { notice: error ? 'already-deleted' : 'deleted' }, ignoreBlocker: true });
   };
 
-  const dirtyName = trimmed !== machine.nickname;
   const nicknameInput = useRef<HTMLInputElement>(null);
   return (
     <div className="page">
@@ -107,7 +110,7 @@ function MachinePage() {
               {pending === 'rename' ? 'Saving…' : 'Save nickname'}
             </button>
             {pending === null ? (
-              <button className="button secondary small" type="button" onClick={() => setName(machine.nickname)}>Cancel</button>
+              <button className="button secondary small" type="button" onClick={() => { setName(machine.nickname); setChangedElsewhere(false); }}>Cancel</button>
             ) : null}
           </>
         ) : null}
@@ -192,7 +195,7 @@ function MachineSkills() {
         <p>{checkedIn ? <>Checked in <Ago date={checkedIn} /></> : 'Not checked in yet'}</p>
       </div>
       {here.length ? (
-        <ul className="sk-machine-skills">
+        <ul className="sk-machines">
           {here.map(({ skill, state }) => {
             const shown = describeState(skill, state);
             return (
@@ -225,9 +228,10 @@ type Row = { name: string; value: string };
 const toRows = (map: VariableMap): Row[] => Object.entries(map).map(([name, value]) => ({ name, value }));
 /** A row with neither a name nor a value is a blank one the user added, not a Variable yet. */
 const isBlank = (row: Row) => !row.name.trim() && !row.value;
-const toMap = (rows: Row[]): VariableMap =>
-  Object.fromEntries(rows.filter((r) => !isBlank(r)).map((r) => [r.name.trim(), r.value]));
-const sameRows = (a: Row[], b: Row[]) => JSON.stringify(a) === JSON.stringify(b);
+/** The rows as they'd be saved: without blank ones, and without spaces around names. */
+const toEntries = (rows: Row[]) => rows.filter((r) => !isBlank(r)).map((r) => [r.name.trim(), r.value] as const);
+const toMap = (rows: Row[]): VariableMap => Object.fromEntries(toEntries(rows));
+const sameRows = (a: Row[], b: Row[]) => JSON.stringify(toEntries(a)) === JSON.stringify(toEntries(b));
 
 function VariablesEditor({ notice, setNotice, setDirty }: {
   notice: string;
@@ -253,7 +257,7 @@ function VariablesEditor({ notice, setNotice, setDirty }: {
       : !isSettableVariableName(name) ? 'Use letters, digits and _, not starting with a digit. agent, machine, if, else and end are reserved.'
       : names.indexOf(name) !== i ? 'This name is used twice.'
       : null;
-  const invalid = rows.some((row, i) => !isBlank(row) && problem(names[i]!, i));
+  const invalid = rows.some((row, i) => !isBlank(row) && problem(names[i], i));
   const used = validate(template.text) ? [] : referencedVariables(template.text);
   const missing = used.filter((name) => !names.includes(name));
 
@@ -262,6 +266,7 @@ function VariablesEditor({ notice, setNotice, setDirty }: {
 
   const save = (event: FormEvent) => {
     event.preventDefault();
+    if (!draft.dirty || invalid) return;
     return draft.run(async (rows, revision) => {
       setNotice('');
       const [error, saved] = await safe(rpc.variables.put({
@@ -329,7 +334,7 @@ function VariablesEditor({ notice, setNotice, setDirty }: {
             <p className="variables-empty">No Variables yet. Add one, then use it in the Template as <code>{'{{name}}'}</code>.</p>
           )}
           {rows.map((row, i) => {
-            const issue = row.name || row.value ? problem(names[i], i) : null;
+            const issue = isBlank(row) ? null : problem(names[i], i);
             return (
               <div className="variable-row" key={i}>
                 <input
@@ -373,20 +378,28 @@ function VariablesHistory({ setNotice }: { setNotice: (notice: string) => void }
   const { machine, variables, history } = Route.useLoaderData();
   const router = useRouter();
   const [open, setOpen] = useState<number | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const restore = async (map: VariableMap, from: number) => {
-    const [error, saved] = await safe(rpc.variables.put({
-      machineId: machine.id, variables: map, expectedRevision: variables.revision,
-    }));
-    if (error) {
-      setNotice(isDefinedError(error) && error.code === 'CONFLICT'
-        ? 'These Variables were changed elsewhere. Reload them and try again.'
-        : 'Restoring failed. Please try again.');
-      return;
+    if (restoring) return;
+    setRestoring(true);
+    try {
+      const [error, saved] = await safe(rpc.variables.put({
+        machineId: machine.id, variables: map, expectedRevision: variables.revision,
+      }));
+      if (!error) {
+        setNotice(`Restored revision ${from} as revision ${saved.revision}.`);
+        setOpen(null);
+        await router.invalidate();
+      } else if (isDefinedError(error) && error.code === 'CONFLICT') {
+        setNotice('These Variables were changed elsewhere. Check the newest revision and try again.');
+        await router.invalidate(); // Learn the newer revision, or trying again would fail the same way.
+      } else {
+        setNotice('Restoring failed. Please try again.');
+      }
+    } finally {
+      setRestoring(false);
     }
-    setNotice(`Restored revision ${from} as revision ${saved.revision}.`);
-    setOpen(null);
-    await router.invalidate();
   };
 
   if (history.length === 0) return null;
@@ -414,7 +427,7 @@ function VariablesHistory({ setNotice }: { setNotice: (notice: string) => void }
                     <>
                       <p className="muted">Restoring it would make these changes:</p>
                       <Diff before={asText(variables.variables)} after={asText(entry.variables)} />
-                      <button className="button secondary small" type="button" onClick={() => restore(entry.variables, entry.revision)}>
+                      <button className="button secondary small" type="button" disabled={restoring} onClick={() => restore(entry.variables, entry.revision)}>
                         Restore revision {entry.revision}
                       </button>
                     </>

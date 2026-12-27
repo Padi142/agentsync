@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Context } from './context.js';
 import { CliError, describeError, exitCodeFor } from './exit.js';
-import { readText, removeFile, writeText } from './files.js';
+import { removeFile, writeText } from './files.js';
 import { configDir } from './paths.js';
 
 /** How to pick an edit up again if saving it fails: one sentence with the command that saves the kept file. */
@@ -36,5 +36,3 @@ export async function withDraft<T>(
   removeFile(file);
   return result;
 }
-
-export const readDraft = (file: string) => readText(file) ?? '';

@@ -13,6 +13,8 @@ interface AddResult {
   error?: unknown;
 }
 
+const isAddResult = (value: unknown): value is AddResult => typeof value === 'object' && value !== null;
+
 /** Throw unless every argument is one decision 24 allows: names, `owner/repo` and full SHAs, none starting with `-`. */
 function checked(repo: string, commit: string, names: readonly string[]) {
   if (!repoNameSchema.safeParse(repo).success) throw new Error(`"${repo}" is not a GitHub owner/repo.`);
@@ -42,7 +44,7 @@ export async function addSkills(
   let results: AddResult[] = [];
   try {
     const parsed: unknown = JSON.parse(stdout);
-    if (Array.isArray(parsed)) results = parsed as AddResult[];
+    if (Array.isArray(parsed)) results = parsed.filter(isAddResult);
   } catch {
     // Not JSON: `skills` failed before it could say anything per skill.
   }

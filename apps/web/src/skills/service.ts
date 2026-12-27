@@ -1,11 +1,11 @@
 import {
-  RESERVED_SKILL_NAMES, SKILL_REQUEST_LIMITS, repoNameSchema, skillNameSchema, skillRequestSchema,
+  RESERVED_SKILL_NAMES, SKILL_REQUEST_LIMITS, gitShaSchema, repoNameSchema, skillNameSchema, skillRequestSchema,
   type Audits, type FoundSkill, type Machine, type SkillRequest, type MachineSkillState, type Pin, type PinMove, type Skill, type SkillCandidate,
   type SkillDiff, type SkillsOverview, type DesiredSkill, type ScannedSkill, type SkillSyncResult, type SkillAssignment,
 } from '@agentsync/contract';
 import { countQueries } from '../db';
 import {
-  assignedSkillRows, cacheFolderVersion, cacheNamedFolders, cachedFolderVersion, cachedVersionsOfFolder, chosenMachines, deleteSkill, getReport, getSettings,
+  assignedSkillRows, cacheFolderVersion, cacheNamedFolders, cachedVersionsOfFolder, chosenMachines, deleteSkill, getReport, getSettings,
   auditsOf, getSkillRow, insertSkill, listSkillRows, movePin, namedFolders, nameFolderVersion, noAudits, storedAudits, pinHashes, pinHistory, putSettings, reportsFor, saveCheck,
   saveReport, setAssignment, setAutoUpdate, staleSkillRows, touchCheck, listExclusions, setExclusions, type SkillRow,
 } from '../db/skills';
@@ -17,16 +17,16 @@ import type { FolderVersion, StoredProposal } from '../db/schema';
 import { getAppOrigin } from '../auth';
 import type { Env } from '../env';
 import { isAudited, mayAutoUpdate } from './audits';
-import { frontmatterName, skillFolders } from './discovery';
+import { frontmatterName, skillFolders, type SkillFolders } from './discovery';
 import { github, NotFoundError, UpstreamError, type Commit, type GitHub, type Repo, type Tree } from './github';
 import { installedFolderHash, UnsupportedSkillFolder } from './hash';
 import { fetchAudits, searchSkills } from './skillssh';
 import { machineSkillState } from './status';
 
 /** The name is taken in the account, or reserved. */
-export class NameTakenError extends Error {}
+class NameTakenError extends Error {}
 /** A Machine's copy matches no version of the folder on the default branch. */
-export class NoMatchingCommitError extends Error {}
+class NoMatchingCommitError extends Error {}
 /** Names a Skill Request asked for that the repository doesn't have. */
 export class UnknownSkillsError extends Error {
   constructor(readonly unknown: string[], readonly available: string[]) {
@@ -55,7 +55,7 @@ export function skillFailure(error: unknown) {
 /** How many versions of a folder one check looks at (two GitHub requests each, unless cached). */
 const MAX_VERSIONS = 5;
 /** The most requests one update check makes: repository, history, a tree and a SKILL.md per version, audits. */
-export const CHECK_REQUESTS = 3 + 2 * MAX_VERSIONS;
+const CHECK_REQUESTS = 3 + 2 * MAX_VERSIONS;
 /** Requests an Add may have made and still look for newer versions (up to 2 × MAX_VERSIONS more), under a Worker's 50. */
 const ADD_REQUEST_BUDGET = 50 - 2 * MAX_VERSIONS - 2;
 /** Requests after which no more SKILL.md files or old versions are read, or skills started, leaving room for the rest of an Add. */
@@ -73,12 +73,10 @@ const CHECK_QUERIES = 2 + 2 * MAX_VERSIONS + 1 + 2 + 1;
 const READ_AT_ONCE = 6;
 
 /** A repository at one commit, read once however many of its skills are looked up. */
-interface RepoSnapshot {
+interface RepoSnapshot extends SkillFolders {
   repo: Repo;
   commit: string;
   tree: Tree;
-  /** Every folder that may hold a skill, in the order `skills` walks them. */
-  folders: string[];
   /** What each folder's SKILL.md said at this commit, for those read so far. */
   named: Awaited<ReturnType<typeof namedFolders>>;
 }
@@ -94,9 +92,11 @@ const sourcesOf = (row: Pick<SkillRow, 'repoFullName' | 'repoAliases'>) =>
 const toPin = (version: FolderVersion): Pin => ({
   commit: version.commit, treeSha: version.treeSha, installedHash: version.installedHash, committedAt: new Date(version.committedAt),
 });
-const pinOf = (row: SkillRow): FolderVersion => ({
-  commit: row.pinCommit, treeSha: row.pinTreeSha, installedHash: row.pinInstalledHash, committedAt: row.pinCommittedAt.getTime(),
-});
+/** What a folder already read holds, as `skills` sees it: an installed copy of another repository's skill has no name. */
+const skillIn = (at: RepoSnapshot, folder: string) => {
+  const found = at.named.get(folder)!;
+  return at.isInstalledCopy(folder, found.skillName) ? { ...found, skillName: '' } : found;
+};
 
 /** Skills: adding, pinning and updating them from GitHub, and where they stand on each Machine. */
 export function skillsService(worker: Env) {
@@ -114,12 +114,12 @@ export function skillsService(worker: Env) {
    * checked to still be the skill of that name there (one raw read), so a version that lost or renamed
    * its SKILL.md is never offered. `null` if it isn't an installable version of `name` (with `name`
    * `null`: of any skill, to compare hashes before paying for the name check). `known` is the folder's
-   * cached versions (see `cachedVersionsOfFolder`), to save a query per version when looking through many.
+   * cached versions (see `cachedVersionsOfFolder`); what this reads is added to it.
    */
-  async function folderVersion(repoId: number, fullName: string, commit: Commit, path: string, name: string | null, known?: Awaited<ReturnType<typeof cachedVersionsOfFolder>>): Promise<FolderVersion | null> {
-    let cached = known ? known.get(commit.sha) : await cachedFolderVersion(env, repoId, commit.sha, path);
+  async function folderVersion(repoId: number, fullName: string, commit: Commit, path: string, name: string | null, known: Awaited<ReturnType<typeof cachedVersionsOfFolder>>): Promise<FolderVersion | null> {
+    let cached = known.get(commit.sha);
     if (!cached) {
-      let tree: Awaited<ReturnType<GitHub['tree']>>;
+      let tree: Tree;
       try {
         tree = await gh.tree(fullName, commit.sha, path);
       } catch (error) {
@@ -127,7 +127,7 @@ export function skillsService(worker: Env) {
         if (!(error instanceof NotFoundError)) throw error;
         const missing = { repoId, commit: commit.sha, path, treeSha: '', installedHash: null, skillName: '' };
         await cacheFolderVersion(env, missing);
-        known?.set(commit.sha, missing);
+        known.set(commit.sha, missing);
         return null;
       }
       let installedHash: string | null = null;
@@ -141,7 +141,7 @@ export function skillsService(worker: Env) {
       // Without an installable folder the name doesn't matter: record it as having none.
       cached = { repoId, commit: commit.sha, path, treeSha: tree.sha, installedHash, skillName: installedHash ? null : '' };
       await cacheFolderVersion(env, cached);
-      known?.set(commit.sha, cached);
+      known.set(commit.sha, cached);
     }
     if (!cached.installedHash) return null;
     if (name !== null && cached.skillName === null) {
@@ -160,15 +160,15 @@ export function skillsService(worker: Env) {
     return repo;
   }
 
-  /** A repository at `commit`: 1 GitHub call, plus up to 2 for plugin manifests. */
+  /** A repository at `commit`: 1 GitHub call, plus up to 4 for the files that say where its skills are. */
   async function readSnapshot(repo: Repo, commit: string): Promise<RepoSnapshot> {
     const tree = await gh.tree(repo.fullName, commit);
     if (tree.truncated) throw new UnsupportedSkillFolder('The repository is too large to search.');
-    const [folders, named] = await Promise.all([
+    const [found, named] = await Promise.all([
       skillFolders(tree.tree, (path) => gh.raw(repo.fullName, commit, path)),
       namedFolders(env, repo.id, commit),
     ]);
-    return { repo, commit, tree, folders, named };
+    return { repo, commit, tree, ...found, named };
   }
 
   /** A repository as it is now: 2 GitHub calls more than a snapshot. */
@@ -215,7 +215,7 @@ export function skillsService(worker: Env) {
         // Only this folder decides the search: a later one read ahead may never be reached.
         if (failures.has(folder)) throw failures.get(folder);
       }
-      if (at.named.get(folder)!.skillName === name) return folder;
+      if (skillIn(at, folder).skillName === name) return folder;
     }
     return null;
   }
@@ -260,7 +260,7 @@ export function skillsService(worker: Env) {
    * meanwhile (then the result describes an old Pin and is dropped). With automatic updates on (and the
    * Skill not ignored), move the Pin to the newest version if the hold-back rule allows it.
    */
-  async function checkSkill(row: SkillRow, autoUpdate?: boolean): Promise<SkillRow> {
+  async function checkSkill(row: SkillRow, autoUpdate: boolean): Promise<SkillRow> {
     const repo = await gh.repoById(row.repoId);
     if (repo.private) {
       await touchCheck(env, row.id);
@@ -283,11 +283,13 @@ export function skillsService(worker: Env) {
     if (!saved) return (await getSkillRow(env, row.userId, row.id)) ?? row;
     const latest = audits ?? auditsOf(row.audits);
     const checked: SkillRow = { ...row, repoFullName: repo.fullName, repoAliases, newer, updatePushedAt, audits: storedAudits(latest), checkedAt: new Date() };
-    const allowed = autoUpdate ?? (await getSettings(env, row.userId)).autoUpdate;
     const candidate = newer[0];
-    if (allowed && row.autoUpdate && candidate && mayAutoUpdate(latest, updatePushedAt)) {
+    if (autoUpdate && row.autoUpdate && candidate && mayAutoUpdate(latest, updatePushedAt)) {
       if (await movePin(env, row.id, row.pinCommit, candidate, [], 'automatic', latest)) {
-        return { ...checked, ...pinColumns(candidate), newer: [], updatePushedAt: null };
+        return {
+          ...checked, pinCommit: candidate.commit, pinTreeSha: candidate.treeSha, pinInstalledHash: candidate.installedHash,
+          pinCommittedAt: new Date(candidate.committedAt), newer: [], updatePushedAt: null,
+        };
       }
     }
     return checked;
@@ -326,7 +328,7 @@ export function skillsService(worker: Env) {
     const row = await insertSkill(env, { userId, name: input.name, repo: { id: repo.id, fullName: repo.fullName }, aliases, path, pin, audits: verdicts });
     if (!row) throw new NameTakenError(`A Skill named ${input.name} is already in the account.`);
     // An explicit Add restores a previously excluded skill, including an old repository alias.
-    for (const source of new Set([input.repo, repo.fullName])) {
+    for (const source of new Set([input.repo.toLowerCase(), repo.fullName.toLowerCase()])) {
       await setExclusions(env, userId, source, [input.name], false);
     }
     if (pin === latest) return row;
@@ -344,10 +346,6 @@ export function skillsService(worker: Env) {
     }
     return row;
   }
-
-  const pinColumns = (version: FolderVersion) => ({
-    pinCommit: version.commit, pinTreeSha: version.treeSha, pinInstalledHash: version.installedHash, pinCommittedAt: new Date(version.committedAt),
-  });
 
   /** A Skill row with everything the dashboard shows about it. */
   async function present(rows: SkillRow[], userId: string): Promise<{ skills: Skill[]; reports: Awaited<ReturnType<typeof reportsFor>>; machines: Awaited<ReturnType<typeof listMachines>> }> {
@@ -367,7 +365,7 @@ export function skillsService(worker: Env) {
         name: row.name,
         repo: { id: row.repoId, fullName: row.repoFullName },
         path: row.path,
-        pin: toPin(pinOf(row)),
+        pin: { commit: row.pinCommit, treeSha: row.pinTreeSha, installedHash: row.pinInstalledHash, committedAt: row.pinCommittedAt },
         assignment,
         autoUpdate: row.autoUpdate,
         update: candidate ? { pin: toPin(candidate), audits, audited: isAudited(audits, row.updatePushedAt) } : null,
@@ -417,7 +415,7 @@ export function skillsService(worker: Env) {
     }
     const first = new Map<string, { folder: string; installable: boolean }>();
     for (const folder of at.folders) {
-      const { skillName, installedHash } = at.named.get(folder)!;
+      const { skillName, installedHash } = skillIn(at, folder);
       if (!first.has(skillName)) first.set(skillName, { folder, installable: installedHash !== null });
     }
     return new Map([...first].flatMap(([name, { folder, installable }]) =>
@@ -484,7 +482,7 @@ export function skillsService(worker: Env) {
           if (name.success && source.success) {
             const key = `${name.data} ${source.data.toLowerCase()}`;
             const found = github.get(key) ?? { kind: 'github' as const, name: name.data, source: source.data, machines: [] };
-            found.machines.push({ machineId: machine.id, ref: item.ref && /^[0-9a-f]{40}$/.test(item.ref) ? item.ref : null });
+            found.machines.push({ machineId: machine.id, ref: gitShaSchema.safeParse(item.ref).data ?? null });
             github.set(key, found);
           } else {
             const found = local.get(item.name) ?? { kind: 'local' as const, name: item.name, machineIds: [] };
@@ -520,7 +518,7 @@ export function skillsService(worker: Env) {
       const [failure] = (await readFolders(at, page.filter((folder) => !at.named.has(folder)))).values();
       if (failure) throw failure;
       const names = page.flatMap((folder) => {
-        const { skillName, installedHash } = at.named.get(folder)!;
+        const { skillName, installedHash } = skillIn(at, folder);
         const name = skillNameSchema.safeParse(skillName);
         return installedHash && name.success && !RESERVED_SKILL_NAMES.includes(name.data) ? [name.data] : [];
       });
@@ -543,7 +541,6 @@ export function skillsService(worker: Env) {
       return { name, repo: { id: repo.id, fullName: repo.fullName }, path, pin: toPin(version), audits };
     },
 
-    /** Add a Skill from GitHub. See `addAt`. */
     async add(userId: string, input: { repo: string; name: string; machineId?: string | undefined }): Promise<Skill> {
       const at = await readHead(input.repo);
       const audits = (await auditsOfSkills(at.repo.fullName, [input.name]).catch(() => null))?.get(input.name) ?? null;
@@ -697,10 +694,13 @@ export function skillsService(worker: Env) {
           row = inserted;
           snapshot = { repo: at.repo, tree: at.tree };
         } else {
-          // A racing call made the request first: hand that one back once it has pinned it.
           const made = await openRequestFor(env, machine.id, source);
-          if (!made) throw new RequestLimitError(`The account already has ${SKILL_REQUEST_LIMITS.open} open Skill Requests.`);
-          return made.status === 'open' ? ready(made, true) : { status: 'reading' as const };
+          // Still only the request this one would replace: the limit stopped it, not a racing call.
+          if (!made || made.id === replaces) throw new RequestLimitError(`The account already has ${SKILL_REQUEST_LIMITS.open} open Skill Requests.`);
+          // A racing call made the request first: hand that one back once it has pinned it. If it asked for
+          // other names, asking again replaces it.
+          const same = JSON.stringify(made.names) === JSON.stringify(names);
+          return same && made.status === 'open' ? ready(made, true) : { status: 'reading' as const };
         }
       }
       const resumed = !snapshot && row.status === 'open';
@@ -770,7 +770,6 @@ export function skillsService(worker: Env) {
       return presentRequest(request, nickname, await listSkillRows(env, userId));
     },
 
-
     /**
      * The scheduled update check: Skills not checked for about a day, oldest first, as many as fit in
      * `budget` outgoing requests and a Worker's D1 limit. One check makes at most `CHECK_REQUESTS` and
@@ -783,8 +782,9 @@ export function skillsService(worker: Env) {
       for (const row of rows) {
         if (gh.usage.requests + CHECK_REQUESTS > budget || db.queries + CHECK_QUERIES > QUERY_LIMIT) break;
         try {
-          if (!settings.has(row.userId)) settings.set(row.userId, (await getSettings(env, row.userId)).autoUpdate);
-          await checkSkill(row, settings.get(row.userId));
+          const autoUpdate = settings.get(row.userId) ?? (await getSettings(env, row.userId)).autoUpdate;
+          settings.set(row.userId, autoUpdate);
+          await checkSkill(row, autoUpdate);
           checked++;
         } catch (error) {
           console.error(`[skills] check of ${row.id} failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -795,5 +795,3 @@ export function skillsService(worker: Env) {
     },
   };
 }
-
-export type SkillsService = ReturnType<typeof skillsService>;

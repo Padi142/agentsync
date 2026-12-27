@@ -3,9 +3,9 @@ import { copyText } from '../copy';
 import { Icon } from './Icon';
 
 /** A button that copies `text` and says so for a moment. */
-export function CopyButton({ text, label = 'Copy', className = 'copy-button', children }: {
+export function CopyButton({ text, label, className = 'copy-button', children }: {
   text: string;
-  /** The accessible name, e.g. "Copy install command". */
+  /** The accessible name, e.g. "Copy install command". Defaults to `children`, or "Copy" without them. */
   label?: string;
   className?: string;
   /** Visible text beside the icon. Without it the button is icon-only. */
@@ -20,9 +20,10 @@ export function CopyButton({ text, label = 'Copy', className = 'copy-button', ch
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setCopied(false), 1600);
   };
+  const name = label ?? (children ? undefined : 'Copy');
   return (
-    <button type="button" className={className} onClick={copy} aria-label={children ? undefined : label}
-      title={children ? undefined : label} data-copied={copied || undefined}>
+    <button type="button" className={className} onClick={copy} aria-label={name === children ? undefined : name}
+      title={children ? undefined : name} data-copied={copied || undefined}>
       <Icon name={copied ? 'check' : 'copy'} />
       {children ? <span>{copied ? 'Copied' : children}</span> : null}
       <span className="visually-hidden" role="status">{copied ? 'Copied' : ''}</span>

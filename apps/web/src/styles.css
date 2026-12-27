@@ -200,7 +200,8 @@ p {
   gap: 4px;
 }
 
-.nav a {
+.nav a,
+.tabs a {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -212,18 +213,21 @@ p {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .nav a:hover {
+  .nav a:hover,
+  .tabs a:hover {
     color: var(--ink);
   }
 }
 
 .nav a[data-status='active'],
-.nav a.active {
+.nav a.active,
+.tabs a[data-status='active'] {
   color: var(--ink);
 }
 
 .nav a[data-status='active']::after,
-.nav a.active::after {
+.nav a.active::after,
+.tabs a[data-status='active']::after {
   content: '';
   position: absolute;
   inset: auto 10px -1px;
@@ -262,10 +266,6 @@ p {
   }
 }
 
-.github-link:active {
-  background: var(--hover);
-}
-
 /* Opened from the account button; the top layer puts it under the top bar's right end. */
 .account-menu {
   position: fixed;
@@ -287,10 +287,6 @@ p {
 .account-menu:popover-open {
   animation: pop 140ms var(--ease-out);
   transform-origin: top right;
-}
-
-.account-menu p {
-  margin: 0;
 }
 
 .account-label {
@@ -360,11 +356,6 @@ p {
   padding: 36px 24px 96px;
 }
 
-.page.wide {
-  max-width: none;
-  padding: 0;
-}
-
 .page-head {
   display: flex;
   flex-wrap: wrap;
@@ -428,6 +419,7 @@ p {
 }
 
 .button.secondary:active:not(:disabled),
+.github-link:active,
 .icon-button:active,
 .copy-button:active,
 .code-block .copy-button:active,
@@ -579,13 +571,6 @@ p {
   min-height: 28px;
   padding: 2px 26px 2px 8px;
   font-size: 13px;
-}
-
-.field {
-  display: grid;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 600;
 }
 
 .segmented {
@@ -834,33 +819,8 @@ kbd {
 }
 
 .tabs a {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
   gap: 7px;
-  padding: 0 10px;
-  color: var(--graphite);
   font-size: 14px;
-  font-weight: 500;
-  text-decoration: none;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .tabs a:hover {
-    color: var(--ink);
-  }
-}
-
-.tabs a[data-status='active'] {
-  color: var(--ink);
-}
-
-.tabs a[data-status='active']::after {
-  content: '';
-  position: absolute;
-  inset: auto 10px -1px;
-  height: 2px;
-  background: var(--ink);
 }
 
 .toolbar-end {
@@ -1455,11 +1415,6 @@ button.select[data-mono] {
 
 .palette-item:not(:disabled):active {
   background: var(--ditto-wash);
-}
-
-.palette-note {
-  margin: 12px 8px 0;
-  color: var(--graphite);
 }
 
 /* On a phone the descriptions go under their Expression. */
@@ -2084,6 +2039,11 @@ fieldset.variables-table {
   align-items: start;
 }
 
+/* As tall as the diff beside it, so the list inside has room to stick. */
+.history-layout > nav {
+  align-self: stretch;
+}
+
 .revision-list {
   position: sticky;
   top: calc(var(--topbar) + var(--toolbar));
@@ -2502,7 +2462,7 @@ fieldset.variables-table {
   font-weight: 400;
 }
 
-.docs-pager a:last-child {
+.docs-pager .docs-pager-next {
   margin-left: auto;
   text-align: right;
 }
@@ -2599,7 +2559,8 @@ fieldset.variables-table {
   font-size: 12px;
 }
 
-.demo {
+.demo,
+.skills-demo {
   margin: 0;
   border: 1px solid var(--rule);
   border-radius: 12px;
@@ -2757,15 +2718,6 @@ fieldset.variables-table {
 
 .skills-copy code {
   white-space: nowrap;
-}
-
-.skills-demo {
-  margin: 0;
-  border: 1px solid var(--rule);
-  border-radius: 12px;
-  background: var(--sheet);
-  box-shadow: 0 30px 60px -40px rgba(26, 27, 37, 0.35);
-  overflow: hidden;
 }
 
 .skills-demo ul {
@@ -3024,6 +2976,10 @@ fieldset.variables-table {
     border-top: 1px solid var(--rule);
   }
 
+  .toolbar-end:empty {
+    display: none;
+  }
+
   .toolbar-end .view-switch {
     margin-right: auto;
   }
@@ -3140,12 +3096,6 @@ fieldset.variables-table {
 
 /* ---------- Skills ---------- */
 
-/* The line that answers the last action, under the header; it keeps its height so nothing jumps. */
-.sk-status {
-  min-height: 22px;
-  margin: -14px 0 14px;
-}
-
 .sk-src {
   font-family: var(--mono);
   font-variation-settings: var(--code);
@@ -3182,16 +3132,13 @@ fieldset.variables-table {
   align-items: center;
   gap: 6px;
   color: var(--graphite);
-  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 
 /* A row, and its one-click action beside it. */
 .sk-line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 150px;
   align-items: center;
-  gap: 12px;
 }
 
 .sk-line-action {
@@ -3199,12 +3146,7 @@ fieldset.variables-table {
   justify-content: flex-end;
 }
 
-.sk-row {
-  grid-template-columns: minmax(180px, 1.2fr) minmax(110px, 0.6fr) minmax(0, 1.2fr) 16px;
-}
-
 button.sk-row {
-  width: calc(100% + 16px);
   border: 0;
   background: none;
   color: inherit;
@@ -3216,8 +3158,6 @@ button.sk-row {
 .sk-row-static {
   display: grid;
   align-items: center;
-  gap: 4px 24px;
-  padding: 16px 0;
 }
 
 .sk-row .row-chevron {
@@ -3234,21 +3174,12 @@ button.sk-row {
   align-items: center;
   gap: 4px;
   color: var(--graphite);
-  font-size: 13px;
   text-align: right;
 }
 
 .sk-reason[data-tone='update'] { color: var(--ink); font-weight: 600; }
 .sk-reason[data-tone='warn'] { color: var(--amber); }
 .sk-reason[data-tone='error'] { color: var(--red); }
-
-/* A resolved row fades before the rest of the list slides up to close the gap. */
-.sk-rows > li[data-leaving] {
-  opacity: 0;
-  transform: scale(0.98);
-  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
-  pointer-events: none;
-}
 
 /* ---------- Skills: an opened row ---------- */
 
@@ -3428,15 +3359,11 @@ button.sk-row {
 }
 
 .sk-dialog[open] {
-  animation: sk-pop 180ms var(--ease-out);
+  animation: pop 180ms var(--ease-out);
 }
 
 .sk-dialog::backdrop {
   background: rgba(26, 27, 37, 0.28);
-}
-
-@keyframes sk-pop {
-  from { opacity: 0; transform: scale(0.97); }
 }
 
 .sk-dialog-head {
@@ -3600,77 +3527,16 @@ button.sk-row {
   gap: 12px;
 }
 
-/* ---------- Skills on a Machine's page ---------- */
-
-.sk-machine-skills {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--rule);
-}
-
-.sk-machine-skills li {
-  display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--rule);
-  font-size: 14px;
-}
-
-/* On a phone the reason goes under the title, the action under the row, and the dots away. */
 @media (max-width: 760px) {
-  .sk-line {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-
-  .sk-line-action {
-    justify-content: flex-start;
-    padding-bottom: 14px;
-  }
-
-  .sk-line-action:empty {
-    display: none;
-  }
-
-  .sk-row,
-  .sk-row-static {
-    grid-template-columns: minmax(0, 1fr) 16px;
-  }
-
-  .sk-row .sk-dots {
-    display: none;
-  }
-
-  .sk-reason {
-    grid-column: 1;
-    grid-row: 2;
-    justify-self: start;
-    text-align: left;
-  }
-
-  .sk-row .row-chevron {
-    grid-column: 2;
-    grid-row: 1 / 3;
-  }
-
   .sk-detail {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sk-rows > li[data-leaving] {
-    transform: none;
   }
 }
 
 /* ---------- Skills: sections, and the repositories in them ---------- */
 
 .sk-page-head { align-items: center; margin-bottom: 14px; }
+/* The line that answers the last action, under the header; it keeps its height so nothing jumps. */
 .sk-page .sk-status { margin: 0 0 14px; min-height: 20px; font-size: 13px; }
 .sk-section { margin-top: 26px; }
 .sk-section:first-of-type { margin-top: 0; }
@@ -3797,10 +3663,12 @@ button.sk-row {
   .sk-collection-actions .button { min-height: 34px; }
   .sk-collection-body .sk-line { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
   .sk-collection-body .sk-line[data-selectable] { grid-template-columns: 16px minmax(0, 1fr) auto; }
-  .sk-collection-body .row-chevron { display: flex; }
 .sk-collection-body .sk-row-static { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .sk-collection-body .sk-row { grid-template-columns: minmax(0, 1fr) 12px; gap: 2px 6px; }
   .sk-collection-body .sk-row .row-title { grid-column: 1; }
+  /* The reason goes under the title, with the chevron beside both. */
+  .sk-collection-body .sk-reason { grid-column: 1; grid-row: 2; justify-self: start; text-align: left; }
+  .sk-collection-body .sk-row .row-chevron { grid-column: 2; grid-row: 1 / 3; }
   .sk-collection-body .sk-row .row-title .sk-src { display: none; }
   .sk-collection-body .sk-line-action { padding: 0; gap: 6px; }
   .sk-collection-body .sk-line-action .sk-text-button { font-size: 11px; }

@@ -11,14 +11,14 @@ import { CliError, EXIT, usage } from '../exit.js';
 import { readText } from '../files.js';
 import { installHook } from '../hooks.js';
 import { expandHome, tildify } from '../paths.js';
-import { machineClient } from '../session.js';
+import { machineSession } from '../session.js';
 import { installSkills, removeLegacySkills } from '../skill.js';
 import { checkedNickname, nicknameCheck } from '../nickname.js';
 import { changeVariables, parseAssignments } from '../variables.js';
 import { initSkills } from './skills.js';
 import { applySync } from './sync.js';
 
-export function machineOs(platform: NodeJS.Platform): MachineOs {
+function machineOs(platform: NodeJS.Platform): MachineOs {
   if (platform === 'darwin') return 'macos';
   if (platform === 'win32') return 'windows';
   return 'linux';
@@ -124,10 +124,6 @@ const pendingFor = (ctx: Context, server: string) => {
   return pending && pending.server === server && pending.expiresAt > Date.now() ? pending : undefined;
 };
 
-/**
- * The nickname for a new registration: `--name`, else the one a pending registration saved,
- * else asked at a terminal with the hostname prefilled, else the hostname.
- */
 async function chooseNickname(ctx: Context, server: string): Promise<string> {
   if (ctx.flags.nickname !== undefined) return checkedNickname(ctx.flags.nickname);
   const saved = pendingFor(ctx, server)?.nickname;
@@ -135,7 +131,7 @@ async function chooseNickname(ctx: Context, server: string): Promise<string> {
   const check = await nicknameCheck();
   const hostname = ctx.io.hostname.trim();
   if (ctx.canAsk) return ctx.text('Machine nickname', { initial: hostname, validate: check });
-  if (check(hostname)) throw usage(`The hostname "${hostname}" cannot be a Machine nickname. Pass --name <nickname>.`);
+  if (check(hostname)) throw usage(`The hostname "${hostname}" cannot be a Machine nickname. Pass --nickname <nickname>.`);
   return hostname;
 }
 
@@ -213,7 +209,7 @@ async function poll(
 }
 
 /** Make a file's text into a Template that Renders back to exactly that text: every `{{` stays literal. */
-export const escapeTemplate = (text: string) => text.replaceAll('{{', '\\{{');
+const escapeTemplate = (text: string) => text.replaceAll('{{', '\\{{');
 
 /**
  * On the first Machine of an account (Template revision 0), save an existing file as
@@ -243,7 +239,7 @@ async function importExisting(ctx: Context, client: ContractClient, targets: Tar
 /** At a terminal, ask for the Variables the Template uses that this Machine has not set. */
 async function askForVariables(ctx: Context, client: ContractClient, machineId: string): Promise<void> {
   const [template, current] = await Promise.all([client.template.get(), client.variables.get({ machineId })]);
-  const missing = referencedVariables(template.text).filter((name) => !(name in current.variables));
+  const missing = referencedVariables(template.text).filter((name) => !Object.hasOwn(current.variables, name));
   const answers: Record<string, string> = {};
   for (const name of missing) {
     const value = await ctx.text(`Value of {{${name}}} on this Machine (leave empty to keep it unset)`);
@@ -262,7 +258,7 @@ export async function init(ctx: Context): Promise<Outcome> {
     throw usage(`This Machine is registered with ${ctx.config.server}. Run \`agentsync logout\` first.`);
   }
   const alreadyRegistered = !!ctx.config.token;
-  // An explicit --name renames a registered Machine; an ordinary init keeps the server's nickname.
+  // An explicit --nickname renames a registered Machine; an ordinary init keeps the server's nickname.
   const rename = alreadyRegistered && ctx.flags.nickname !== undefined ? await checkedNickname(ctx.flags.nickname) : undefined;
   const nickname = alreadyRegistered ? undefined : await chooseNickname(ctx, server);
   const chosen = await chooseTargets(ctx);
@@ -271,8 +267,7 @@ export async function init(ctx: Context): Promise<Outcome> {
     const early = await register(ctx, server, chosen, nickname);
     if (early) return early;
   }
-  const client = machineClient(ctx);
-  const machineId = ctx.config.machineId!;
+  const { client, machineId } = machineSession(ctx);
 
   let { machine } = await client.machines.sync();
   const added = chosen.filter((target) => !machine.targets.some((known) => known.path === target.path));

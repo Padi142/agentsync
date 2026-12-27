@@ -25,9 +25,6 @@ export const DOCS = [
 
 export const findDoc = (slug: string) => DOCS.find((doc) => doc.slug === slug);
 
-/** A docs page as plain Markdown for agents (`/docs/<slug>.md`), with `<SERVER_URL>` filled in. */
-export const docMarkdown = (slug: string, origin: string) => findDoc(slug)?.body.replaceAll('<SERVER_URL>', origin);
-
 /** `/llms.txt`: where an agent that only knows this site's address finds what it needs. */
 export const llmsTxt = (origin: string) => [
   '# AgentSync',

@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 import type { SyncPayload } from '@agentsync/contract';
 import { render, validate } from '@agentsync/template';
 import { findAgent } from '../agents.js';
+import { loadConfig, saveConfig } from '../config.js';
 import type { Context, Outcome } from '../context.js';
 import { CliError, describeError, EXIT, isCancelled } from '../exit.js';
 import { readText } from '../files.js';
@@ -9,6 +10,7 @@ import { handOff } from '../handoff.js';
 import { appendHistory, changeDiff, type Revisions, type TargetChange } from '../history.js';
 import { expandHome } from '../paths.js';
 import { machineClient } from '../session.js';
+import { plural } from '../style.js';
 import { hookSkills, pendingSkills } from './skills.js';
 import { backupPath, checkTarget, writeTarget } from '../targets.js';
 
@@ -63,8 +65,6 @@ async function askAboutDrift(ctx: Context, path: string, diff: string): Promise<
   }
 }
 
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
-
 /** One line with the outcome: what was updated, what was already current, and what was skipped or failed. */
 function summarise(ctx: Context, revision: number, results: TargetResult[]): void {
   const count = (...statuses: TargetResult['status'][]) => results.filter((result) => statuses.includes(result.status)).length;
@@ -115,6 +115,32 @@ export function assertValid(text: string): void {
   }
 }
 
+/** What `applySync` reports, and `--json` prints. (A type, not an interface, so it fits `Outcome`'s `data`.) */
+type SyncData = {
+  templateRevision: number;
+  openConflicts: SyncPayload['openConflicts'];
+  missingVariables: string[];
+  targets: TargetResult[];
+};
+
+/**
+ * Save what was written to the Targets at `paths`, and nothing else: the config is read fresh, because a
+ * hook, `init` or an agent that took over Drift may have changed it since this command started. If the
+ * Machine was logged out or registered again meanwhile, that config stays as it is.
+ */
+function saveWritten({ io, config }: Context, paths: ReadonlySet<string>): void {
+  if (!paths.size) return;
+  const saved = loadConfig(io);
+  if (saved.token !== config.token || saved.machineId !== config.machineId) return;
+  for (const path of paths) {
+    const text = config.written[path];
+    const from = config.writtenFrom?.[path];
+    if (text !== undefined) saved.written[path] = text;
+    if (from) (saved.writtenFrom ??= {})[path] = from;
+  }
+  saveConfig(io, saved);
+}
+
 /**
  * Render the Template into every Target and write the ones that changed. Drift is resolved by
  * `--overwrite`/`--keep`, by asking at a terminal, or left in place (exit code 3). Every write
@@ -124,17 +150,19 @@ export async function applySync(
   ctx: Context,
   payload: SyncPayload,
   trigger: 'sync' | 'init' = 'sync',
-): Promise<Outcome & { results: TargetResult[]; historyError?: string }> {
+): Promise<Outcome & { data: SyncData; results: TargetResult[]; historyError?: string }> {
   const { template } = payload;
   const results: TargetResult[] = [];
   /** Each write, with its text before and after: diffed only once the config is saved. */
   const changes: (Omit<TargetChange, 'diff'> & { before: string | null; after: string })[] = [];
   const revisions: Revisions = { template: template.revision, variables: payload.variables.revision };
+  /** Targets whose entry in `written` or `writtenFrom` changed and isn't saved yet. */
+  const unsaved = new Set<string>();
   let historyError: string | undefined;
-  const data = {
+  const data: SyncData = {
     templateRevision: template.revision,
     openConflicts: payload.openConflicts,
-    missingVariables: [] as string[],
+    missingVariables: [],
     targets: results,
   };
   if (template.revision === 0) {
@@ -153,6 +181,10 @@ export async function applySync(
         const lastWritten = ctx.config.written[target.path];
         const check = checkTarget({ path, rendered, ...(lastWritten === undefined ? {} : { lastWritten }) });
         const remember = () => {
+          const from = ctx.config.writtenFrom?.[target.path];
+          const same = from?.template === revisions.template && from.variables === revisions.variables;
+          if (same && ctx.config.written[target.path] === rendered) return;
+          unsaved.add(target.path);
           ctx.config.written[target.path] = rendered;
           (ctx.config.writtenFrom ??= {})[target.path] = revisions;
         };
@@ -182,6 +214,9 @@ export async function applySync(
             result.status = 'kept';
             ctx.say(`Kept the hand edit in ${target.path} and skipped it`);
           } else if (choice === 'agent') {
+            // The agent runs `agentsync sync` itself: save first, so what it writes is never undone below.
+            saveWritten(ctx, unsaved);
+            unsaved.clear();
             await handOff(ctx, driftPrompt(target.path, check.diff!));
             result.status = 'handed-off';
           } else {
@@ -211,7 +246,7 @@ export async function applySync(
   } finally {
     try {
       // Remember what was written even if something later fails, or the next sync sees false Drift.
-      ctx.save();
+      saveWritten(ctx, unsaved);
     } finally {
       if (changes.length) {
         try {
@@ -295,7 +330,7 @@ async function hookSync(ctx: Context): Promise<Outcome> {
     for (const result of results.filter((result) => result.status === 'drift')) {
       both(`${result.path} has Drift (hand edited), so it was skipped; run \`agentsync sync\` to choose what to do`);
     }
-    const missing = data!.missingVariables as string[];
+    const missing = data.missingVariables;
     if (missing.length) both(`Variables not set on this Machine: ${missing.join(', ')}`);
     if (payload.openConflicts.count > 0) {
       both(`${payload.openConflicts.count} open Conflict(s), resolve at ${payload.openConflicts.url}`);

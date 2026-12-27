@@ -6,7 +6,7 @@ import { CliError, EXIT, usage } from '../exit.js';
 import { readText } from '../files.js';
 import { handOff } from '../handoff.js';
 import { expandHome } from '../paths.js';
-import { readDraft, withDraft } from '../drafts.js';
+import { withDraft } from '../drafts.js';
 import { machineClient } from '../session.js';
 import { parseRevision, resolutionProblem, resolveConflict } from './conflict.js';
 
@@ -26,7 +26,7 @@ The person can also resolve it in the browser: ${conflict.url}`;
 async function editUntil(ctx: Context, file: string, problem: (text: string) => string | null): Promise<string | null> {
   for (;;) {
     await ctx.io.edit(file);
-    const text = readDraft(file);
+    const text = readText(file) ?? '';
     const found = problem(text);
     if (!found) return text;
     ctx.warn(found);
@@ -91,11 +91,6 @@ async function offerResolution(ctx: Context, client: ContractClient, conflict: C
   });
 }
 
-function conflictOutcome(ctx: Context, conflict: Conflict): Outcome {
-  ctx.say(`The Template changed since --base, so the edit was kept as Conflict ${conflict.id}: ${conflict.url}`);
-  return { code: EXIT.conflict, data: { conflict: { id: conflict.id, url: conflict.url } } };
-}
-
 export async function edit(ctx: Context): Promise<Outcome> {
   const client = machineClient(ctx);
   if (ctx.flags.file !== undefined) {
@@ -106,7 +101,11 @@ export async function edit(ctx: Context): Promise<Outcome> {
     const problem = syntaxProblem(text);
     if (problem) throw new CliError(`${problem}. Nothing was saved.`, EXIT.error);
     const saved = await ctx.during('Saving…', () => save(client, text, base));
-    if (saved.conflict) return conflictOutcome(ctx, saved.conflict);
+    if (saved.conflict) {
+      const { id, url } = saved.conflict;
+      ctx.say(`The Template changed since --base, so the edit was kept as Conflict ${id}: ${url}`);
+      return { code: EXIT.conflict, data: { conflict: { id, url } } };
+    }
     ctx.success(`Saved Template revision ${saved.template.revision}`);
     return { data: { revision: saved.template.revision } };
   }

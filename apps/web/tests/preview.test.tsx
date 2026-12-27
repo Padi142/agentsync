@@ -11,6 +11,7 @@ vi.mock('../src/copy', () => ({ copyText }));
 const { renderMarked } = await import('../src/preview');
 const { Markdown } = await import('../src/components/Markdown');
 const { Command } = await import('../src/components/Copy');
+const { Diff } = await import('../src/components/Diff');
 
 const context = {
   variables: { intro: '# Hello', editor: 'neovim' },
@@ -50,6 +51,22 @@ describe('Markdown preview', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Copy code' })));
     expect(copyText).toHaveBeenLastCalledWith('agentsync sync');
   });
+
+  it('opens `//host` links outside the app', () => {
+    render(<Markdown>{'[out](//evil.example/a)'}</Markdown>);
+    const link = screen.getByRole('link', { name: 'out' });
+    expect([link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel')]).toEqual(['//evil.example/a', '_blank', 'noreferrer']);
+  });
+
+  it('names docs headings after all their text, formatted or not', () => {
+    const { container } = render(<Markdown docs>{'## Use `agentsync sync` *now*'}</Markdown>);
+    expect(container.querySelector('h2')?.id).toBe('use-agentsync-sync-now');
+  });
+});
+
+it('diffs against nothing without a blank line for it', () => {
+  const { container } = render(<Diff before="" after={'one\ntwo'} />);
+  expect([...container.querySelectorAll('.diff > div')].map((row) => row.textContent)).toEqual(['+one', '+two']);
 });
 
 describe('Command', () => {

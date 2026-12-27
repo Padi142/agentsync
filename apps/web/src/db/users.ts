@@ -20,7 +20,6 @@ export async function provisionUser(env: Pick<Env, 'DB'>, identity: WorkOSIdenti
     name: [identity.firstName, identity.lastName].filter(Boolean).join(' ') || identity.email,
     email: identity.email,
     emailVerified: identity.emailVerified,
-    image: identity.profilePictureUrl,
     updatedAt: new Date(),
   };
   const [existing] = await db.update(user).set(profile)

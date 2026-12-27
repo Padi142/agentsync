@@ -2,7 +2,6 @@ import { AGENT_KEY_LIMIT, type AgentKey } from '@agentsync/contract';
 import { isDefinedError, safe } from '@orpc/client';
 import { useRouter } from '@tanstack/react-router';
 import { useState, type FormEvent } from 'react';
-import { serverUrl } from '../../commands';
 import { rpc } from '../../rpc';
 import { CopyBlock } from '../Copy';
 import { Ago } from '../Time';
@@ -11,10 +10,10 @@ import { Ago } from '../Time';
 const agentPrompt = (key: string) =>
   [
     'You can use my AgentSync account.',
-    `Agent Key (keep it secret, send it only to ${serverUrl()}): ${key}`,
-    `Publish files to my Spaces, live pages anyone with the link can open: ${serverUrl()}/docs/spaces-api.md`,
-    `Use the tools I connect for you: ${serverUrl()}/docs/tools-api.md`,
-    `If you can't send HTTP requests, use the tools in your browser: ${serverUrl()}/agent`,
+    `Agent Key (keep it secret, send it only to ${window.location.origin}): ${key}`,
+    `Publish files to my Spaces, live pages anyone with the link can open: ${window.location.origin}/docs/spaces-api.md`,
+    `Use the tools I connect for you: ${window.location.origin}/docs/tools-api.md`,
+    `If you can't send HTTP requests, use the tools in your browser: ${window.location.origin}/agent`,
     'If a request fails twice the same way, stop and tell me its status code and response body.',
   ].join('\n');
 

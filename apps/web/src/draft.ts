@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 /** A value as saved on the server at some revision. */
 export interface Revisioned<T> {
@@ -48,12 +48,15 @@ export const rebase = <T>(draft: Draft<T>, revision: number, value: T): Draft<T>
 
 /**
  * A draft of `loaded` that loader refreshes never overwrite while it has edits.
- * `run` marks it busy for the duration of a save, which ignores edits meanwhile.
+ * `run` marks it busy for the duration of a save, which ignores edits meanwhile. Runs never overlap:
+ * one started while another is in flight does nothing and resolves to `undefined`.
  */
 export function useDraft<T>(loaded: Revisioned<T>, equal: (a: T, b: T) => boolean = Object.is) {
   const [state, setState] = useState(() => start(loaded));
   const draft = follow(state, loaded, equal);
   if (draft !== state) setState(draft);
+  // `busy` only blocks a second run once React has rendered it; this blocks it at once.
+  const running = useRef(false);
   return {
     value: draft.value,
     revision: draft.revision,
@@ -66,11 +69,14 @@ export function useDraft<T>(loaded: Revisioned<T>, equal: (a: T, b: T) => boolea
     load: (next: Revisioned<T>) => setState((d) => load(d, next)),
     saved: (revision: number) => setState((d) => saved(d, revision)),
     rebase: (revision: number, value: T) => setState((d) => rebase(d, revision, value)),
-    run: async <R>(task: (value: T, revision: number) => Promise<R>): Promise<R> => {
+    run: async <R>(task: (value: T, revision: number) => Promise<R>): Promise<R | undefined> => {
+      if (running.current) return undefined;
+      running.current = true;
       setState(begin<T>);
       try {
         return await task(draft.value, draft.revision);
       } finally {
+        running.current = false;
         setState(end<T>);
       }
     },

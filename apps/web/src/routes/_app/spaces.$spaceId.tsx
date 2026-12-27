@@ -1,13 +1,10 @@
 import { parseShareUrl, SPACE_OWNER_ROUTES, type SpaceDetail, type SpaceFile } from '@agentsync/contract';
-import { safe } from '@orpc/client';
-import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
-import { useState } from 'react';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { CopyButton } from '../../components/Copy';
 import { Icon } from '../../components/Icon';
 import { viewerUrl } from '../../components/spaces/FileView';
 import { formatBytes } from '../../components/spaces/files';
 import { ActionButtons, SpaceState, useSpaceActions } from '../../components/spaces/SpaceActions';
-import { SpaceIcon } from '../../components/spaces/SpaceIcon';
 import { Ago } from '../../components/Time';
 import { useOwnNavigate } from '../../navigation';
 import { rpc } from '../../rpc';
@@ -22,9 +19,10 @@ export const Route = createFileRoute('/_app/spaces/$spaceId')({
  * in the viewer; private and expired Spaces open through the session-authenticated owner raw route,
  * and every Space offers per-file and ZIP downloads.
  */
-export function SpaceFilesSection({ space, removing, onRemove }: {
+export function SpaceFilesSection({ space, busy, onRemove }: {
   space: Pick<SpaceDetail, 'id' | 'status' | 'shareUrl' | 'fileCount' | 'totalBytes' | 'files'>;
-  removing: string | null;
+  /** A change to the Space is running, so no other may start. */
+  busy: boolean;
   onRemove: (file: SpaceFile) => void;
 }) {
   const link = space.status === 'active' ? parseShareUrl(space.shareUrl) : null;
@@ -37,7 +35,7 @@ export function SpaceFilesSection({ space, removing, onRemove }: {
         </div>
         {space.files.length ? (
           <a className="button secondary small" href={SPACE_OWNER_ROUTES.zip(space.id)} download>
-            <SpaceIcon name="download" />Download ZIP
+            <Icon name="download" />Download ZIP
           </a>
         ) : null}
       </div>
@@ -59,11 +57,11 @@ export function SpaceFilesSection({ space, removing, onRemove }: {
                 <span className="sp-file-actions">
                   <a className="icon-button" href={ownerRaw} download={fileName}
                     aria-label={`Download ${file.path}`} title="Download file">
-                    <SpaceIcon name="download" />
+                    <Icon name="download" />
                   </a>
                   <button type="button" className="icon-button" aria-label={`Delete ${file.path}`} title="Delete file"
-                    disabled={removing !== null} onClick={() => onRemove(file)}>
-                    <SpaceIcon name="trash" />
+                    disabled={busy} onClick={() => onRemove(file)}>
+                    <Icon name="trash" />
                   </button>
                 </span>
               </li>
@@ -77,23 +75,18 @@ export function SpaceFilesSection({ space, removing, onRemove }: {
 
 function SpacePage() {
   const space = Route.useLoaderData();
-  const router = useRouter();
   const navigate = useOwnNavigate();
   const actions = useSpaceActions(() => navigate({ to: '/spaces' }));
-  const { status, setStatus } = actions;
-  const [removing, setRemoving] = useState<string | null>(null);
-  const link = space.status === 'active' ? parseShareUrl(space.shareUrl) : null;
-
-  const removeFile = async (file: SpaceFile) => {
-    if (removing || !window.confirm(`Delete ${file.path} from this Space?`)) return;
-    setRemoving(file.path);
-    const [error] = await safe(rpc.spaces.deleteFile({ spaceId: space.id, path: file.path }));
-    setStatus(error
-      ? { text: `Deleting ${file.path} failed. Please try again.`, tone: 'error', at: Date.now() }
-      : { text: `Deleted ${file.path}.`, tone: 'success', at: Date.now() });
-    await router.invalidate();
-    setRemoving(null);
-  };
+  const { status } = actions;
+  const removeFile = ({ path }: SpaceFile) => void actions.change({
+    key: `${space.id}:file:${path}`,
+    confirm: `Delete ${path} from this Space?`,
+    work: async () => {
+      await rpc.spaces.deleteFile({ spaceId: space.id, path });
+      return `Deleted ${path}.`;
+    },
+    failed: `Deleting ${path} failed. Please try again.`,
+  });
 
   return (
     <div className="page">
@@ -110,12 +103,12 @@ function SpacePage() {
       </div>
 
       <div className="machine-layout">
-        <SpaceFilesSection space={space} removing={removing} onRemove={removeFile} />
+        <SpaceFilesSection space={space} busy={!!actions.busy} onRemove={removeFile} />
 
         <aside className="aside">
           <section>
             <h2>Share Link</h2>
-            {link ? (
+            {space.status === 'active' ? (
               <div className="command-line sp-link"><code>{space.shareUrl}</code><CopyButton text={space.shareUrl} label="Copy Share Link" /></div>
             ) : (
               <p className="muted">{space.status === 'private' ? 'Off while the Space is private.' : 'Stopped working when the Space expired.'}</p>

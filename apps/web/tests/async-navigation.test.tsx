@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { ORPCError } from '@orpc/client';
-import { createMemoryHistory, createRouter, RouterProvider } from '@tanstack/react-router';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openRoute } from './route-mocks';
 
 // The real router, routes and useBlocker; only the API is faked.
 const { rpc } = vi.hoisted(() => {
@@ -39,6 +39,8 @@ const { rpc } = vi.hoisted(() => {
   };
 });
 vi.mock('../src/rpc', () => ({ rpc }));
+// The tracker sends from a timer that can outlive the page.
+vi.mock('../src/analytics', () => ({ Analytics: () => null, useIdentify: () => {} }));
 
 const { routeTree } = await import('../src/routeTree.gen');
 
@@ -49,12 +51,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-async function open(path: string) {
-  const router = createRouter({ routeTree, context: { user: null }, history: createMemoryHistory({ initialEntries: [path] }) });
-  await act(async () => { render(<RouterProvider router={router} />); });
-  await act(() => router.load());
-  return router;
-}
+const open = (path: string) => openRoute(routeTree, path);
 
 let confirm: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -168,5 +165,37 @@ describe('a rollback that finishes after another revision was selected', () => {
 
     expect(router.state.location.search).toEqual({ revision: 4 });
   });
+
+  it('sends one rollback for a double click', async () => {
+    rpc.template.get.mockResolvedValue({ revision: 3, text: 'text 3', updatedAt: null });
+    rpc.template.history.mockResolvedValue([3, 2, 1].map((revision) => ({ revision, createdAt: new Date(0) })));
+    await open('/history?revision=1');
+    const rollback = deferred<unknown>();
+    rpc.template.rollback.mockClear().mockReturnValue(rollback.promise);
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: 'Roll back to this revision' });
+    fireEvent.click(button);
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    await act(async () => rollback.resolve({ revision: 4, text: 'text 1', updatedAt: null }));
+    expect(rpc.template.rollback).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the current revision as "What it changed", whatever was picked before', async () => {
+    rpc.template.get.mockResolvedValue({ revision: 3, text: 'text 3', updatedAt: null });
+    rpc.template.history.mockResolvedValue([3, 2, 1].map((revision) => ({ revision, createdAt: new Date(0) })));
+    const router = await open('/history?revision=1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Compared to current' }));
+    await act(() => router.navigate({ to: '/history', search: { revision: 3 } }));
+    expect(screen.getByRole('button', { name: 'What it changed' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Compared to current' }).getAttribute('aria-pressed')).toBe('false');
+  });
+});
+
+it('never asks for fixes on a Conflict that was closed elsewhere', async () => {
+  await open('/conflicts/c1');
+  rpc.conflicts.resolve.mockRejectedValue(new ORPCError('NOT_FOUND', { defined: true }));
+  await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Save and resolve' })));
+  expect(screen.getByText(/already closed/)).toBeTruthy();
+  expect(screen.queryByText(/Fix the issues/)).toBeNull();
 });
 

@@ -3,7 +3,7 @@ import { safe } from '@orpc/client';
 import { useEffect, useRef, useState } from 'react';
 import { rpc } from '../rpc';
 import { addSkills, collectionMessage, progressText, readCollection, type SkillActions, type SyncProgress } from '../skill-actions';
-import { riskyVerdicts, type GitHubFound } from '../skills';
+import { isUnaudited, riskyVerdicts, type GitHubFound } from '../skills';
 
 /** Several Found Skills from one repository, about to be synced. */
 export interface SyncRequest {
@@ -27,16 +27,17 @@ async function auditsOf(repo: string, names: string[]) {
  * count as ready, so a skill that really can't sync says so when it's tried.
  */
 async function checkSync({ repo, skills }: SyncRequest) {
-  const [[, collection], [auditError, verdicts]] = await Promise.all([
+  const [[, collection], audited] = await Promise.all([
     safe(readCollection(repo)),
     safe(auditsOf(repo, skills.map((skill) => skill.name))),
   ]);
+  const [auditError, verdicts] = audited;
   const offered = collection && new Set(collection.names);
   const [ready, gone] = offered
     ? [skills.filter((skill) => offered.has(skill.name)), skills.filter((skill) => !offered.has(skill.name)).map((skill) => skill.name)]
     : [skills, []];
   const isReady = (name: string) => ready.some((skill) => skill.name === name);
-  return { ready, gone, verdicts: auditError ? null : verdicts!.filter(({ name }) => isReady(name)) };
+  return { ready, gone, verdicts: auditError ? null : verdicts.filter(({ name }) => isReady(name)) };
 }
 
 /**
@@ -70,7 +71,7 @@ export function SyncDialog({ request, machineCount, actions, onClose }: {
     const risky = riskyVerdicts(audits);
     return risky.length ? [{ name, risky }] : [];
   });
-  const unaudited = (check?.verdicts ?? []).filter(({ audits }) => !audits.gen && !audits.socket && !audits.snyk).length;
+  const unaudited = (check?.verdicts ?? []).filter(({ audits }) => isUnaudited(audits)).length;
 
   const sync = async () => {
     setSyncing(true);

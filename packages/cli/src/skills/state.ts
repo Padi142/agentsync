@@ -17,8 +17,11 @@ export type Place = 'agents' | 'claude' | 'antigravity' | `claude:${string}` | `
 
 export const isClaudePlace = (place: Place): boolean => place === 'claude' || place.startsWith('claude:');
 
-/** Resolve `path` through symlinks, following a symlink even when its target does not exist yet. */
-function canonicalPath(path: string, depth = 0): string {
+/**
+ * Resolve `path` through symlinks, following a symlink even when its target does not exist yet. Skills
+ * directories are compared by it, so aliases of one directory count once.
+ */
+export function canonicalPath(path: string, depth = 0): string {
   try {
     return realpathSync(path);
   } catch {
@@ -35,19 +38,16 @@ function canonicalPath(path: string, depth = 0): string {
   }
 }
 
-/** Canonical path of a Place's skills directory, used to deduplicate aliases consistently across scan and plan. */
-export const canonicalSkillsDir = (dir: string): string => canonicalPath(dir);
-
 /** Whether `dir` resolves through a symlink relative to `io.home` (tolerating OS-level symlinks above `io.home`, e.g. `/var` -> `/private/var`). */
 export function isSymlinkedSkillsDir(dir: string, io: Io): boolean {
   const resolvedHome = resolve(io.home);
-  const canonicalHome = canonicalSkillsDir(resolvedHome);
+  const canonicalHome = canonicalPath(resolvedHome);
   const resolvedDir = resolve(dir);
   const expected =
     resolvedDir === resolvedHome || resolvedDir.startsWith(`${resolvedHome}/`) || resolvedDir.startsWith(`${resolvedHome}\\`)
       ? join(canonicalHome, resolvedDir.slice(resolvedHome.length))
       : resolvedDir;
-  return canonicalSkillsDir(dir) !== expected;
+  return canonicalPath(dir) !== expected;
 }
 
 /** Persisted canonical directory Places for `record`, so orphaned copies stay visible even if all aliases were deleted. */
@@ -70,7 +70,7 @@ export function ownedDirs(record: ManagedSkill, io: Io): Set<string> {
   return new Set(
     record.places
       .filter((place) => !(place === 'claude' && record.legacyClaude) && !isSymlinkedSkillsDir(skillDir(io, place), io))
-      .map((place) => canonicalSkillsDir(skillDir(io, place))),
+      .map((place) => canonicalPath(skillDir(io, place))),
   );
 }
 
@@ -88,10 +88,10 @@ export function skillDir(io: Io, place: Place): string {
  * scanning agree on one key whenever two agents share a directory (`agents` > `claude` > `antigravity`).
  */
 export function canonicalPlace(place: Place, io: Io): Place {
-  const dir = canonicalSkillsDir(skillDir(io, place));
-  if (dir === canonicalSkillsDir(join(io.home, '.agents', 'skills'))) return 'agents';
-  if (dir === canonicalSkillsDir(join(io.home, '.claude', 'skills'))) return 'claude';
-  if (dir === canonicalSkillsDir(join(io.home, '.gemini', 'config', 'skills'))) return 'antigravity';
+  const dir = canonicalPath(skillDir(io, place));
+  if (dir === canonicalPath(join(io.home, '.agents', 'skills'))) return 'agents';
+  if (dir === canonicalPath(join(io.home, '.claude', 'skills'))) return 'claude';
+  if (dir === canonicalPath(join(io.home, '.gemini', 'config', 'skills'))) return 'antigravity';
   if (isClaudePlace(place) && basename(dir) === 'skills') return `claude:${tildify(dirname(dir), io)}`;
   return place;
 }
@@ -101,12 +101,18 @@ export function canonicalPlace(place: Place, io: Io): Place {
  * `skills/` directory resolves to one of those built-in directories, else `'claude:<canonical>'`.
  */
 export function claudePlace(homeDir: string, io: Io): Place {
-  const dir = canonicalSkillsDir(join(homeDir, 'skills'));
-  if (dir === canonicalSkillsDir(join(io.home, '.agents', 'skills'))) return 'agents';
-  if (dir === canonicalSkillsDir(join(io.home, '.claude', 'skills'))) return 'claude';
-  if (dir === canonicalSkillsDir(join(io.home, '.gemini', 'config', 'skills'))) return 'antigravity';
-  if (basename(dir) === 'skills') return `claude:${tildify(dirname(dir), io)}`;
-  return `claude:${tildify(canonicalPath(homeDir), io)}`;
+  return canonicalPlace(`claude:${tildify(canonicalPath(homeDir), io)}`, io);
+}
+
+/** `places` without later aliases of the same skills directory. */
+export function uniquePlaces(places: readonly Place[], io: Io): Place[] {
+  const seen = new Set<string>();
+  return places.filter((place) => {
+    const dir = canonicalPath(skillDir(io, place));
+    if (seen.has(dir)) return false;
+    seen.add(dir);
+    return true;
+  });
 }
 
 /** The Claude Code config directory a Claude Place refers to. */

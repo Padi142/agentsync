@@ -11,11 +11,12 @@ import type { Context, Outcome } from '../context.js';
 import { CliError, describeError, EXIT, usage } from '../exit.js';
 import { machineClient } from '../session.js';
 import { expandHome, tildify } from '../paths.js';
+import { plural } from '../style.js';
 import { foreign, isIncompleteUntouched, ownedPlace, pendingCounts, planSkills, requiredPlaces, type SkillStep } from '../skills/plan.js';
 import { addSkills, removeSkills } from '../skills/runner.js';
-import { forgetLockEntry, scanSkills, skillDir, type Folder, type Scan } from '../skills/scan.js';
+import { forgetLockEntry, scanSkills, type Folder, type Scan } from '../skills/scan.js';
 import {
-  canonicalSkillsDir,
+  canonicalPath,
   claudeHomeForPlace,
   claudePlace,
   isClaudePlace,
@@ -23,7 +24,9 @@ import {
   persistedDirPlaces,
   readSkillsState,
   recordOf,
+  skillDir,
   SKILLS_STATE_VERSION,
+  uniquePlaces,
   updateSkillsState,
   withSkillsLock,
   type ManagedSkill,
@@ -35,7 +38,12 @@ import {
 const REPORT_EVERY_MS = 24 * 60 * 60 * 1000;
 
 const short = (commit: string) => commit.slice(0, 7);
-const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? '' : 's'}`;
+
+type InstallStep = Extract<SkillStep, { desired: DesiredSkill }> & { action: 'install' | 'update' | 'replace' };
+
+/** The steps that need a `skills add`. */
+const isInstall = (step: SkillStep): step is InstallStep =>
+  step.action === 'install' || step.action === 'update' || step.action === 'replace';
 
 interface InstallBatch {
   agents: string[];
@@ -52,15 +60,7 @@ function installPlan(
   owned: readonly Place[],
   io: Context['io'],
 ): { batches: InstallBatch[]; places: Place[]; writtenPlaces: Place[] } {
-  const required = requiredPlaces(payload.machine.targets, io);
-  const seenDirs = new Set<string>();
-  const places: Place[] = [];
-  for (const place of [...required, ...owned]) {
-    const key = canonicalSkillsDir(skillDir(io, place));
-    if (seenDirs.has(key)) continue;
-    seenDirs.add(key);
-    places.push(place);
-  }
+  const places = uniquePlaces([...requiredPlaces(payload.machine.targets, io), ...owned], io);
   const claudeHomes = places.filter(isClaudePlace).map((place) => claudeHomeForPlace(place, io));
   const wantAgentsDir = places.includes('agents');
   const wantAntigravity = places.includes('antigravity');
@@ -118,16 +118,16 @@ function migrateLegacyClaude(
   io: Context['io'],
 ): boolean {
   const fileLegacy = state.version !== SKILLS_STATE_VERSION;
-  const defaultClaudeHome = canonicalSkillsDir(join(io.home, '.claude'));
+  const defaultClaudeHome = canonicalPath(join(io.home, '.claude'));
   const defaultClaudePlace = claudePlace(defaultClaudeHome, io);
   const claudeHomes = agentInstances(targets, io)
     .filter(({ agent }) => agent.id === 'claude')
     .map(({ homeDir }) => homeDir);
-  const defaultRequired = claudeHomes.some((homeDir) => canonicalSkillsDir(homeDir) === defaultClaudeHome);
+  const defaultRequired = claudeHomes.some((homeDir) => canonicalPath(homeDir) === defaultClaudeHome);
   const customRequired: Place[] = [
     ...new Set(
       claudeHomes
-        .filter((homeDir) => canonicalSkillsDir(homeDir) !== defaultClaudeHome)
+        .filter((homeDir) => canonicalPath(homeDir) !== defaultClaudeHome)
         .map((homeDir) => claudePlace(homeDir, io))
         .filter((place) => place !== 'claude' && place !== defaultClaudePlace),
     ),
@@ -164,27 +164,18 @@ function migrateLegacyClaude(
     // (unless $CLAUDE_CONFIG_DIR points there), $CLAUDE_CONFIG_DIR isn't pointing elsewhere, the copy
     // matches the Pin and lock source, and no other present place (registered or detected) coexists.
     if (defaultMatches && !matching.length && !otherPresent.length) {
-      if (record.legacyClaude) {
-        delete record.legacyClaude;
-        changed = true;
-      }
-      const nextDirs: Record<string, string> = {};
-      for (const place of record.places) {
-        if (!isSymlinkedSkillsDir(skillDir(io, place), io)) nextDirs[place] = canonicalSkillsDir(skillDir(io, place));
-      }
-      if (Object.keys(nextDirs).length) record.placeDirs = nextDirs;
+      delete record.legacyClaude;
+      record.placeDirs = dirsForPlaces(record.places.filter((place) => !isSymlinkedSkillsDir(skillDir(io, place), io)), io);
+      changed = true;
       continue;
     }
     if (target) {
       record.places = [...new Set(record.places.map((place) => (place === 'claude' ? target : place)))];
       delete record.legacyClaude;
-      const nextDirs: Record<string, string> = {};
-      for (const place of record.places) {
-        if (place === target || !isSymlinkedSkillsDir(skillDir(io, place), io)) {
-          nextDirs[place] = canonicalSkillsDir(skillDir(io, place));
-        }
-      }
-      if (Object.keys(nextDirs).length) record.placeDirs = nextDirs;
+      record.placeDirs = dirsForPlaces(
+        record.places.filter((place) => place === target || !isSymlinkedSkillsDir(skillDir(io, place), io)),
+        io,
+      );
       changed = true;
     } else if (otherPresent.length && folder?.present.includes('claude')) {
       if (record.legacyClaude !== 'ambiguous') {
@@ -254,7 +245,7 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
     const required = requiredPlaces(payload.machine.targets, io);
     /** Plan `names` again from the disk as it is now. */
     const replan = async (names: string[]) => {
-      const now = await scanSkills(io, managed, names, { only: true, places: required });
+      const now = await scanSkills(io, managed, names, { only: true, places: required, desired });
       return planSkills(desired.filter((skill) => names.includes(skill.name)), now.folders, managed, required, overwrite, keep, io)
         .filter((step) => names.includes(step.name));
     };
@@ -264,31 +255,15 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
         managed[step.name] = recordFor(step.desired, step.present, io);
         result(step.name, commit, 'adopted');
       } else if (step.action === 'unchanged' && 'desired' in step) {
-        const before = recordOf(managed, step.name)!;
-        const normalizedPresent = step.present.map((place) => normalizeDirPlace(place, io));
-        const presentDirs = dirsForPlaces(normalizedPresent, io);
-        const presentDirSet = new Set(Object.values(presentDirs));
-        const keptPlaces: Place[] = [];
-        const nextDirs: Record<string, string> = { ...presentDirs };
-        for (const place of before.places) {
-          if (place === 'claude' && before.legacyClaude) {
-            keptPlaces.push(place);
-            continue;
-          }
-          const recordedDir = before.placeDirs?.[place];
-          if (!recordedDir && isSymlinkedSkillsDir(skillDir(io, place), io)) continue;
-          const dir = recordedDir ?? canonicalSkillsDir(skillDir(io, place));
-          if (presentDirSet.has(dir)) continue;
-          const key: Place =
-            place.startsWith('dir:') || (Object.hasOwn(nextDirs, place) && nextDirs[place] !== dir)
-              ? `dir:${tildify(dir, io)}`
-              : place;
-          keptPlaces.push(key);
-          nextDirs[key] = dir;
-        }
+        const before = recordOf(managed, step.name);
+        const present = step.present.map((place) => normalizeDirPlace(place, io));
+        const dirs = dirsForPlaces(present, io);
+        const kept = before ? keepOwnedDirs(before, dirs, io) : [];
+        // An unverified legacy `'claude'` stays listed, without a directory, until it can be migrated.
+        if (before?.legacyClaude && before.places.includes('claude')) kept.push('claude');
         managed[step.name] = {
-          ...recordFor(step.desired, [...new Set([...keptPlaces, ...normalizedPresent])], io, nextDirs),
-          ...(before.legacyClaude ? { legacyClaude: before.legacyClaude } : {}),
+          ...recordFor(step.desired, [...new Set([...kept, ...present])], io, dirs),
+          ...(before?.legacyClaude ? { legacyClaude: before.legacyClaude } : {}),
         };
         result(step.name, commit, 'unchanged');
       } else if (step.action === 'forget') {
@@ -300,7 +275,7 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
 
     let migrated = false;
     try {
-      const initialScan = await scanSkills(io, managed, desired.map((skill) => skill.name), { places: required });
+      const initialScan = await scanSkills(io, managed, desired.map((skill) => skill.name), { places: required, desired });
       migrateLegacyClaude(state, initialScan.folders, payload.machine.targets, io);
       migrated = true;
       const steps = planSkills(desired, initialScan.folders, managed, required, overwrite, keep, io)
@@ -330,7 +305,8 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
           // Hashed per skill against AgentSync's records, so one unreadable skill never prevents another from
           // recording retry state, and a copy edited or made unreadable since the plan is never deleted below.
           for (const name of names) {
-            const record = recordOf(managed, name)!;
+            const record = recordOf(managed, name);
+            if (!record) continue;
             let leftover: Folder | undefined;
             try {
               leftover = (await scanSkills(io, managed, [name], { only: true, places: required })).folders.get(name);
@@ -355,16 +331,10 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
               for (const place of left) {
                 await rm(join(skillDir(io, place), name), { recursive: true, force: true }).catch(() => undefined);
               }
-              const beforeDirs = new Set(left.map((place) => canonicalSkillsDir(skillDir(io, place))));
-              const seenCheck = new Set<string>();
+              const beforeDirs = new Set(left.map((place) => canonicalPath(skillDir(io, place))));
               const surviving: Place[] = [];
-              for (const place of [
-                ...left,
-                ...[...record.places, ...persistedDirPlaces(record, io)].filter((p) => ownedPlace(record, p, io)),
-              ]) {
-                const dir = canonicalSkillsDir(skillDir(io, place));
-                if (seenCheck.has(dir)) continue;
-                seenCheck.add(dir);
+              const owned = [...record.places, ...persistedDirPlaces(record, io)].filter((place) => ownedPlace(record, place, io));
+              for (const place of uniquePlaces([...left, ...owned], io)) {
                 const stillThere = await lstat(join(skillDir(io, place), name)).then(
                   () => true,
                   (error: NodeJS.ErrnoException) => error.code !== 'ENOENT' && error.code !== 'ENOTDIR',
@@ -375,7 +345,7 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
               if (left.length) {
                 record.incomplete = true;
                 const retryDirs = left
-                  .map((place) => canonicalSkillsDir(skillDir(io, place)))
+                  .map((place) => canonicalPath(skillDir(io, place)))
                   .filter((dir) => beforeDirs.has(dir));
                 if (retryDirs.length) record.orphanDirs = [...new Set([...(record.orphanDirs ?? []), ...retryDirs])];
               } else {
@@ -391,25 +361,24 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
         }
       }
 
-      const installs = steps.filter((step): step is Extract<SkillStep, { desired: DesiredSkill }> =>
-        step.action === 'install' || step.action === 'update' || step.action === 'replace');
       // One `skills add` per repository and commit: one clone for all its Skills.
-      const groups = new Map<string, typeof installs>();
-      for (const step of installs) {
-        const key = `${step.desired.repo}#${step.desired.commit}`;
-        groups.set(key, [...(groups.get(key) ?? []), step]);
+      const groups = new Map<string, { repo: string; commit: string; steps: InstallStep[] }>();
+      for (const step of steps.filter(isInstall)) {
+        const { repo, commit } = step.desired;
+        const key = `${repo}#${commit}`;
+        const group = groups.get(key);
+        if (group) group.steps.push(step);
+        else groups.set(key, { repo, commit, steps: [step] });
       }
-      for (const group of groups.values()) {
-        const { repo, commit } = group[0]!.desired;
+      for (const { repo, commit, steps: group } of groups.values()) {
         if (!required.length) {
           for (const step of group) result(step.name, commit, 'failed', 'No agent on this Machine takes Skills: AgentSync installs them for Claude Code, Codex, pi, OpenCode and Antigravity.');
           continue;
         }
         // The disk may have changed while earlier groups installed: act only on what still holds.
         const fresh = await replan(group.map((step) => step.name));
-        const go = fresh.filter((step): step is Extract<SkillStep, { desired: DesiredSkill }> =>
-          step.action === 'install' || step.action === 'update' || step.action === 'replace');
-        for (const step of fresh) if (!go.includes(step as never)) settle(step);
+        const go = fresh.filter(isInstall);
+        for (const step of fresh) if (!isInstall(step)) settle(step);
         if (!go.length) continue;
         const names = go.map((step) => step.name);
         const owned = [...new Set(go.flatMap((step) => {
@@ -420,7 +389,7 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
             if (record.legacyClaude && place === 'claude') return false;
             const recordedDir = record.placeDirs?.[place];
             return recordedDir
-              ? canonicalSkillsDir(skillDir(io, place)) === recordedDir
+              ? canonicalPath(skillDir(io, place)) === recordedDir
               : !isSymlinkedSkillsDir(skillDir(io, place), io);
           });
         }))];
@@ -439,22 +408,28 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
         } catch (error) {
           const message = describeError(error);
           for (const name of names) {
-            if (!outcomes.get(name) || outcomes.get(name)!.ok) outcomes.set(name, { ok: false, error: message });
+            if (outcomes.get(name)?.ok !== false) outcomes.set(name, { ok: false, error: message });
           }
         }
-        const writtenDirs = new Set(writtenPlaces.map((place) => canonicalSkillsDir(skillDir(io, place))));
+        const writtenDirs = new Set(writtenPlaces.map((place) => canonicalPath(skillDir(io, place))));
         const orphanPlaces = [...new Set(
           go.flatMap((step) => {
             const before = recordOf(managed, step.name);
             return before
-              ? persistedDirPlaces(before, io).filter((place) => !writtenDirs.has(canonicalSkillsDir(skillDir(io, place))))
+              ? persistedDirPlaces(before, io).filter((place) => !writtenDirs.has(canonicalPath(skillDir(io, place))))
               : [];
           }),
         )];
-        const after = await scanSkills(io, {}, names, { only: true, places: [...writtenPlaces, ...orphanPlaces] });
+        // With the records, so an owned copy that became inaccessible still counts as present. A first install
+        // has none yet: one that owns nothing gets it hashed even if `skills` wrote no lock entry.
+        const scanned = { ...managed };
+        for (const step of go) if (!recordOf(managed, step.name)) scanned[step.name] = recordFor(step.desired, [], io);
+        const rescan = (of: string[]) =>
+          scanSkills(io, scanned, of, { only: true, places: [...writtenPlaces, ...orphanPlaces], desired });
+        const after = await rescan(names);
         const presentPlaceFor = (current: Folder | undefined, place: Place): Place | undefined => {
-          const dir = canonicalSkillsDir(skillDir(io, place));
-          return current?.present.find((found) => canonicalSkillsDir(skillDir(io, found)) === dir);
+          const dir = canonicalPath(skillDir(io, place));
+          return current?.present.find((found) => canonicalPath(skillDir(io, found)) === dir);
         };
         for (const step of go) {
           let folder = after.folders.get(step.name);
@@ -463,13 +438,13 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
           const orphanDirs = new Set(
             before
               ? [
-                  ...persistedDirPlaces(before, io).map((place) => canonicalSkillsDir(skillDir(io, place))),
+                  ...persistedDirPlaces(before, io).map((place) => canonicalPath(skillDir(io, place))),
                   ...(before.orphanDirs ?? []),
                 ].filter((dir) => !writtenDirs.has(dir))
               : [],
           );
           const presentOrphans = (current: Folder | undefined) =>
-            (current?.present ?? []).filter((place) => orphanDirs.has(canonicalSkillsDir(skillDir(io, place))));
+            (current?.present ?? []).filter((place) => orphanDirs.has(canonicalPath(skillDir(io, place))));
           const stepOrphans = presentOrphans(folder);
           const priorOrphans = new Set(before?.orphanDirs ?? []);
           // If the update succeeded in every active target, clean up untouched copies in persisted directories
@@ -484,26 +459,27 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
               }));
           const attemptedOrphanDirs = new Set(priorOrphans);
           if (before && stepOrphans.length && activeUpdated) {
-            const expectedOld = new Set([before.installedHash, ...(before.previousHashes ?? [])]);
+            // The new Pin too: an unedited old copy with the same files may hash to either.
+            const expectedOld = new Set([before.installedHash, ...(before.previousHashes ?? []), step.desired.installedHash]);
             const removable = stepOrphans.filter((place) => {
               if (overwrite) return true;
-              const dir = canonicalSkillsDir(skillDir(io, place));
+              const dir = canonicalPath(skillDir(io, place));
               const hash = folder?.placeHashes?.get(place);
               if (hash === undefined && priorOrphans.has(dir)) return true;
               return hash !== null && hash !== undefined && expectedOld.has(hash);
             });
             if (removable.length) {
               for (const place of removable) {
-                attemptedOrphanDirs.add(canonicalSkillsDir(skillDir(io, place)));
+                attemptedOrphanDirs.add(canonicalPath(skillDir(io, place)));
                 await rm(join(skillDir(io, place), step.name), { recursive: true, force: true }).catch(() => undefined);
               }
-              folder = (await scanSkills(io, {}, [step.name], { only: true, places: [...writtenPlaces, ...orphanPlaces] })).folders.get(step.name);
+              folder = (await rescan([step.name])).folders.get(step.name);
             }
           }
           const remainingOrphans = presentOrphans(folder);
           const remainingOrphanDirs = [...new Set(
             remainingOrphans
-              .map((place) => canonicalSkillsDir(skillDir(io, place)))
+              .map((place) => canonicalPath(skillDir(io, place)))
               .filter((dir) => attemptedOrphanDirs.has(dir)),
           )];
           const orphanLeft = remainingOrphans.length > 0;
@@ -515,7 +491,7 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
           )];
           const missingRequired = wrote.some((place) => presentPlaceFor(folder, place) === undefined);
           const present = (folder?.present ?? []).map((place) => normalizeDirPlace(place, io));
-          if (!orphanLeft && folder?.hash === step.desired.installedHash) {
+          if (!orphanLeft && !missingRequired && folder?.hash === step.desired.installedHash) {
             managed[step.name] = recordFor(step.desired, present, io);
           } else if (before && !orphanLeft && present.every((place) => ownedPlace(before, place, io)) && folder?.hash === before.installedHash) {
             // Nothing was written: the copy is still the earlier Pin, and stays recorded as that.
@@ -526,25 +502,10 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
               ...(before?.installedHash ? [before.installedHash] : []),
             ])].filter((hash) => hash !== step.desired.installedHash);
             const nextDirs: Record<string, string> = dirsForPlaces(placed, io);
-            const nextPlaces: Place[] = [...placed];
-            const addDir = (place: Place, dir: string) => {
-              if (Object.values(nextDirs).includes(dir)) return;
-              const key: Place =
-                place.startsWith('dir:') || (Object.hasOwn(nextDirs, place) && nextDirs[place] !== dir)
-                  ? `dir:${tildify(dir, io)}`
-                  : place;
-              nextPlaces.push(key);
-              nextDirs[key] = dir;
-            };
-            const priorPlaces = before?.legacyClaude ? before.places.filter((place) => place !== 'claude') : (before?.places ?? []);
-            for (const place of priorPlaces) {
-              const recorded = before?.placeDirs?.[place];
-              if (recorded) addDir(place, recorded);
-              else if (!isSymlinkedSkillsDir(skillDir(io, place), io)) addDir(place, canonicalSkillsDir(skillDir(io, place)));
-            }
-            for (const place of present) addDir(place, canonicalSkillsDir(skillDir(io, place)));
+            const kept = before ? keepOwnedDirs(before, nextDirs, io) : [];
+            const others = present.flatMap((place) => addDir(nextDirs, place, canonicalPath(skillDir(io, place)), io) ?? []);
             managed[step.name] = {
-              ...recordFor(step.desired, [...new Set(nextPlaces)], io, nextDirs),
+              ...recordFor(step.desired, [...new Set([...placed, ...kept, ...others])], io, nextDirs),
               incomplete: true,
               ...(previousHashes.length ? { previousHashes } : {}),
               ...(remainingOrphanDirs.length ? { orphanDirs: remainingOrphanDirs } : {}),
@@ -579,17 +540,42 @@ export async function syncSkills(ctx: Context, client: ContractClient, payload: 
 
 /** Normalize any `dir:` Place to its canonical path so `dir:` keys can never collide across different directories. */
 function normalizeDirPlace(place: Place, io: Context['io']): Place {
-  return place.startsWith('dir:') ? `dir:${tildify(canonicalSkillsDir(skillDir(io, place)), io)}` : place;
+  return place.startsWith('dir:') ? `dir:${tildify(canonicalPath(skillDir(io, place)), io)}` : place;
 }
 
 /** Map each verified Place to the canonical skills directory it points to now. */
 function dirsForPlaces(places: readonly Place[], io: Context['io']): Record<string, string> {
   const dirs: Record<string, string> = {};
   for (const place of places) {
-    const dir = canonicalSkillsDir(skillDir(io, place));
+    const dir = canonicalPath(skillDir(io, place));
     dirs[place.startsWith('dir:') ? `dir:${tildify(dir, io)}` : place] = dir;
   }
   return dirs;
+}
+
+/**
+ * Add `dir` to `dirs` unless it's there already, and return its key: `place`, or a `dir:` Place when
+ * `place` already stands for another directory (an alias repointed since).
+ */
+function addDir(dirs: Record<string, string>, place: Place, dir: string, io: Context['io']): Place | undefined {
+  if (Object.values(dirs).includes(dir)) return undefined;
+  const taken = Object.hasOwn(dirs, place) && dirs[place] !== dir;
+  const key: Place = place.startsWith('dir:') || taken ? `dir:${tildify(dir, io)}` : place;
+  dirs[key] = dir;
+  return key;
+}
+
+/**
+ * Add the directories `before` owns to `dirs`, and return the Places added. Without a recorded directory,
+ * a symlinked alias proves nothing, and an unverified legacy `'claude'` is never owned.
+ */
+function keepOwnedDirs(before: ManagedSkill, dirs: Record<string, string>, io: Context['io']): Place[] {
+  return before.places.flatMap((place) => {
+    if (place === 'claude' && before.legacyClaude) return [];
+    const recorded = before.placeDirs?.[place];
+    if (!recorded && isSymlinkedSkillsDir(skillDir(io, place), io)) return [];
+    return addDir(dirs, place, recorded ?? canonicalPath(skillDir(io, place)), io) ?? [];
+  });
 }
 
 /** AgentSync's record of a Skill it wrote or adopted in `places`, persisting each Place's canonical directory. */
@@ -634,15 +620,26 @@ function narrate(ctx: Context, results: SkillSyncResult[]) {
   }
 }
 
+/** Say what `syncSkills` did, and if the server couldn't be told. */
+function sayResults(ctx: Context, { results, reportError }: Pick<Awaited<ReturnType<typeof syncSkills>>, 'results' | 'reportError'>) {
+  narrate(ctx, results);
+  if (reportError) ctx.warn(`Could not tell the server what changed: ${reportError}`);
+}
+
+/** The exit code for what `syncSkills` did. */
+function resultsCode(results: readonly SkillSyncResult[]) {
+  if (results.some(({ status }) => status === 'failed')) return EXIT.error;
+  return results.some(({ status }) => status === 'blocked' || status === 'drifted') ? EXIT.drift : EXIT.ok;
+}
+
 /** `skills sync`: the only command that installs or removes Skills. */
 async function skillsSync(ctx: Context): Promise<Outcome> {
   const client = machineClient(ctx);
   const payload = await ctx.during('Fetching your Skills…', () => client.machines.sync());
   const { results, reportError, scan } = await syncSkills(ctx, client, payload, ctx.flags.overwrite);
-  narrate(ctx, results);
-  if (reportError) ctx.warn(`Could not tell the server what changed: ${reportError}`);
-  const has = (...statuses: SkillSyncResult['status'][]) => results.some((result) => statuses.includes(result.status));
-  if (!has('failed', 'blocked', 'drifted')) {
+  sayResults(ctx, { results, reportError });
+  const code = resultsCode(results);
+  if (code === EXIT.ok) {
     const changed = results.filter((result) => ['installed', 'updated', 'removed'].includes(result.status)).length;
     const count = payload.skills.length;
     ctx.success(changed ? `Skills synced · ${plural(changed, 'change')}`
@@ -650,7 +647,7 @@ async function skillsSync(ctx: Context): Promise<Outcome> {
   }
   sayFound(ctx, scan);
   return {
-    code: has('failed') ? EXIT.error : has('blocked', 'drifted') ? EXIT.drift : EXIT.ok,
+    code,
     data: { skills: results, ...(reportError ? { reportError } : {}) },
   };
 }
@@ -672,7 +669,7 @@ async function currentPlan(ctx: Context, payload: SyncPayload) {
   const state = readSkillsState(ctx.io);
   const { valid: desired, keep } = checkedDesired(payload);
   const required = requiredPlaces(payload.machine.targets, ctx.io);
-  const { folders } = await scanSkills(ctx.io, state.managed, desired.map((skill) => skill.name), { places: required });
+  const { folders } = await scanSkills(ctx.io, state.managed, desired.map((skill) => skill.name), { places: required, desired });
   migrateLegacyClaude(state, folders, payload.machine.targets, ctx.io);
   return planSkills(desired, folders, state.managed, required, false, keep, ctx.io).filter((step) => step.action !== 'forget');
 }
@@ -768,7 +765,8 @@ async function waitForDecision(ctx: Context, client: ContractClient, requestId: 
 /** Skills a request proposes that a folder AgentSync doesn't manage already holds here, unless `skills sync` would adopt it. */
 async function inTheWay(ctx: Context, request: SkillRequest) {
   const { managed } = readSkillsState(ctx.io);
-  const { folders } = await scanSkills(ctx.io, managed, request.skills.map((skill) => skill.name), { only: true });
+  const desired = request.skills.map((skill) => ({ name: skill.name, installedHash: skill.pin.installedHash }));
+  const { folders } = await scanSkills(ctx.io, managed, desired.map((skill) => skill.name), { only: true, desired });
   return request.skills.filter((skill) => {
     const folder = folders.get(skill.name);
     if (!folder?.present.length || recordOf(managed, skill.name)) return false;
@@ -829,11 +827,9 @@ async function skillsAdd(ctx: Context, args: string[]): Promise<Outcome> {
     return { data: { ...approved, skills: [] } };
   }
   const { results, reportError } = await syncSkills(ctx, client, payload, false, here);
-  narrate(ctx, results);
-  if (reportError) ctx.warn(`Could not tell the server what changed: ${reportError}`);
-  const has = (...statuses: SkillSyncResult['status'][]) => results.some((result) => statuses.includes(result.status));
+  sayResults(ctx, { results, reportError });
   return {
-    code: has('failed') ? EXIT.error : has('blocked', 'drifted') ? EXIT.drift : EXIT.ok,
+    code: resultsCode(results),
     data: { ...approved, skills: results, ...(reportError ? { reportError } : {}) },
   };
 }
@@ -887,7 +883,7 @@ export async function hookSkills(ctx: Context, payload: Promise<SyncPayload>, de
       required = requiredPlaces(resolved.machine.targets, ctx.io);
       const hasUnscanned = required.some((place) => !initial.places.includes(place));
       if (hasUnscanned) {
-        rescan = await scanSkills(ctx.io, managed, desired.map((skill) => skill.name), { deadline, places: required });
+        rescan = await scanSkills(ctx.io, managed, desired.map((skill) => skill.name), { deadline, places: required, desired });
       }
       const active = rescan ?? initial;
       migrateLegacyClaude(state, active.folders, resolved.machine.targets, ctx.io);
@@ -898,8 +894,8 @@ export async function hookSkills(ctx: Context, payload: Promise<SyncPayload>, de
     }
     await sent;
     if (required && Date.now() <= deadline) {
-      const samePlaces = state.places?.length === required.length &&
-        required.every((place, index) => state.places![index] === place);
+      const known = state.places ?? [];
+      const samePlaces = known.length === required.length && required.every((place, index) => known[index] === place);
       if (!samePlaces) updateSkillsState(ctx.io, (saved) => { saved.places = required; });
     }
     if (rescan) {
@@ -930,7 +926,7 @@ export async function initSkills(ctx: Context, client: ContractClient, payload: 
   const steps = await withSkillsLock(io, async () => {
     const state = readSkillsState(io);
     const { managed } = state;
-    const { folders } = await scanSkills(io, managed, desired.map((skill) => skill.name), { places: required });
+    const { folders } = await scanSkills(io, managed, desired.map((skill) => skill.name), { places: required, desired });
     const migrated = migrateLegacyClaude(state, folders, payload.machine.targets, io);
     const planned = planSkills(desired, folders, managed, required, false, new Set(), io);
     const adopted = planned.filter((step) => step.action === 'adopt' && 'desired' in step);
@@ -975,8 +971,7 @@ export async function initSkills(ctx: Context, client: ContractClient, payload: 
     return skip();
   }
   const { results, reportError, scan } = await syncSkills(ctx, client, payload, false);
-  narrate(ctx, results);
-  if (reportError) ctx.warn(`Could not tell the server what changed: ${reportError}`);
+  sayResults(ctx, { results, reportError });
   sayFound(ctx, scan);
   return { set: total, installed: present, results };
 }

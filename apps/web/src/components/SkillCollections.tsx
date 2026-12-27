@@ -1,5 +1,5 @@
 import type { SkillsOverview } from '@agentsync/contract';
-import { useEffect, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { rpc } from '../rpc';
 import { addSkills, collectionMessage, type SkillActions } from '../skill-actions';
 import { collectionsOf, entriesOf, entryName, machineNames, waitingOn, type CollectionEntry, type GitHubFound, type SkillCollection } from '../skills';
@@ -8,12 +8,7 @@ import { Icon } from './Icon';
 import { EntryRow } from './SkillEntryRow';
 import { Ago } from './Time';
 import { SyncDialog, type SyncRequest } from './SyncDialog';
-
-function toggleKey(current: ReadonlySet<string>, key: string) {
-  const next = new Set(current);
-  if (next.has(key)) next.delete(key); else next.add(key);
-  return next;
-}
+import { toggleKey } from './toggle-key';
 
 const count = (n: number) => `${n} ${n === 1 ? 'skill' : 'skills'}`;
 
@@ -38,7 +33,12 @@ export function SkillCollections({ overview, actions, query, onClearQuery, onBro
   const [detail, setDetail] = useState<string | null>(null);
   const [request, setRequest] = useState<SyncRequest | null>(null);
   const term = query.trim().toLowerCase();
-  useEffect(() => setSearchCollapsed(new Set()), [term]);
+  // Each search starts with every match in view.
+  const [searched, setSearched] = useState(term);
+  if (searched !== term) {
+    setSearched(term);
+    setSearchCollapsed(new Set());
+  }
 
   const matches = (repo: string, name: string) => !term || repo.toLowerCase().includes(term) || name.toLowerCase().includes(term);
   const collections = collectionsOf(overview);
@@ -93,7 +93,7 @@ export function SkillCollections({ overview, actions, query, onClearQuery, onBro
 
       {needs.length || requests.length ? <section className="sk-section" aria-label="Needs you">
         <div className="sk-section-head"><h2>Needs you</h2><span>{needs.length + requests.length}</span>
-          {updates >= 2 ? <button type="button" className="button small secondary" disabled={!!actions.busy}
+          {updates >= 2 && !term ? <button type="button" className="button small secondary" disabled={!!actions.busy}
             onClick={() => actions.run('update-all', () => rpc.skills.updateAll(), ({ updated }) => `${updated} skills updated`)}>Update all</button> : null}
         </div>
         <div className="sk-collection"><div className="sk-collection-body sk-flat">
@@ -181,7 +181,7 @@ function Collection({ section, group, open, onToggle, overview, actions, onBrows
         await rpc.skills.setIgnored({ repo: group.repo, names: entries.slice(offset, offset + 500).map(entryName), ignored: value });
       }
     },
-    () => `${entries.length === 1 ? entryName(entries[0]!) : `${entries.length} skills`} ${value ? 'ignored' : 'restored'}.`);
+    () => `${entries.length === 1 ? entryName(entries[0]) : `${entries.length} skills`} ${value ? 'ignored' : 'restored'}.`);
 
   return <li className="sk-collection" data-expanded={open || undefined}>
     <div className="sk-collection-head">

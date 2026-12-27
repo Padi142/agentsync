@@ -1,4 +1,4 @@
-import type { Agent } from './agents.js';
+import { AGENTS, type Agent } from './agents.js';
 import type { Context } from './context.js';
 import { CliError, EXIT } from './exit.js';
 import { readJson, writeJson } from './files.js';
@@ -10,7 +10,7 @@ type Json = Record<string, unknown>;
 /** One hook handler, in the shape Claude Code's settings.json, Codex's hooks.json and Antigravity's hooks.json share. */
 export interface Handler {
   type: string;
-  command?: string;
+  command: string;
   timeout?: number;
 }
 
@@ -34,32 +34,39 @@ const isObject = (value: unknown): value is Json => typeof value === 'object' &&
 /** Exactly the handler AgentSync wrote: anything a person changed or wrote themselves (or that isn't a handler at all) is theirs. */
 const same = (a: unknown, b: Handler) => isObject(a) && a.type === b.type && a.command === b.command && a.timeout === b.timeout;
 
-/** The `hooks` events of a Claude Code or Codex hook config and its SessionStart groups, checked. */
-function sessionStart(settings: unknown): { events: Json; groups: unknown[] | undefined } {
-  if (!isObject(settings)) throw new MalformedHookConfig('it is not a JSON object');
-  const events = settings.hooks ?? {};
-  if (!isObject(events)) throw new MalformedHookConfig('"hooks" is not an object');
-  const groups = events.SessionStart;
-  if (groups !== undefined && !Array.isArray(groups)) throw new MalformedHookConfig('"hooks.SessionStart" is not a list');
-  return { events, groups };
+/** The top-level key that holds `SessionStart`: `hooks` for Claude Code and Codex, AgentSync's own named hook for Antigravity. */
+type Section = 'hooks' | typeof ANTIGRAVITY_HOOK_NAME;
+
+/** The events under a hook config's `section` and their SessionStart list, checked. */
+function sessionStart(config: unknown, section: Section): { events: Json; entries: unknown[] | undefined } {
+  if (!isObject(config)) throw new MalformedHookConfig('it is not a JSON object');
+  const events = config[section] ?? {};
+  if (!isObject(events)) throw new MalformedHookConfig(`"${section}" is not an object`);
+  const entries = events.SessionStart;
+  if (entries !== undefined && !Array.isArray(entries)) throw new MalformedHookConfig(`"${section}.SessionStart" is not a list`);
+  return { events, entries };
 }
+
+/** `config` with `entries` as the SessionStart list under `section`, dropping whatever that leaves empty. */
+function withSessionStart(config: Json, section: Section, events: Json, entries: unknown[]): Json {
+  const { SessionStart: _, ...others } = events;
+  const next: Json = entries.length ? { ...others, SessionStart: entries } : others;
+  const { [section]: __, ...rest } = config;
+  return Object.keys(next).length ? { ...rest, [section]: next } : rest;
+}
+
+const handlersWithout = (handlers: readonly unknown[], remove: Handler[]) =>
+  handlers.filter((handler) => !remove.some((removed) => same(handler, removed)));
 
 /** SessionStart groups without the given handlers, dropping groups left empty. A group AgentSync can't read stays as it is. */
 function groupsWithout(groups: readonly unknown[], remove: Handler[]): unknown[] {
   return groups.flatMap((group) => {
     if (!isObject(group) || !Array.isArray(group.hooks)) return [group];
     const handlers: unknown[] = group.hooks;
-    const kept = handlers.filter((handler) => !remove.some((removed) => same(handler, removed)));
+    const kept = handlersWithout(handlers, remove);
     if (kept.length === handlers.length) return [group];
     return kept.length ? [{ ...group, hooks: kept }] : [];
   });
-}
-
-function withGroups(settings: Json, events: Json, groups: unknown[]): Json {
-  const { SessionStart: _, ...others } = events;
-  const hooks: Json = groups.length ? { ...others, SessionStart: groups } : others;
-  const { hooks: __, ...rest } = settings;
-  return Object.keys(hooks).length ? { ...rest, hooks } : rest;
 }
 
 /**
@@ -68,38 +75,16 @@ function withGroups(settings: Json, events: Json, groups: unknown[]): Json {
  * everything else is kept as it was. Throws `MalformedHookConfig` for a config it can't safely change.
  */
 export function withHook(settings: Json, handler: Handler, previous?: Handler): Json {
-  const { events, groups = [] } = sessionStart(settings);
+  const { events, entries = [] } = sessionStart(settings, 'hooks');
   const remove = previous ? [handler, previous] : [handler];
-  return withGroups(settings, events, [...groupsWithout(groups, remove), { hooks: [handler] }]);
+  return withSessionStart(settings, 'hooks', events, [...groupsWithout(entries, remove), { hooks: [handler] }]);
 }
 
 /** Remove `handler`, the SessionStart hook AgentSync installed, if it is there unchanged. */
 export function withoutHook(settings: Json, handler: Handler): Json {
-  const { events, groups } = sessionStart(settings);
-  if (!groups) return settings;
-  return withGroups(settings, events, groupsWithout(groups, [handler]));
-}
-
-/** The `"agentsync"` named hook of Antigravity's `hooks.json` and its flat SessionStart handlers, checked. */
-function antigravityStart(config: unknown): { entry: Json; handlers: unknown[] | undefined } {
-  if (!isObject(config)) throw new MalformedHookConfig('it is not a JSON object');
-  const entry = config[ANTIGRAVITY_HOOK_NAME] ?? {};
-  if (!isObject(entry)) throw new MalformedHookConfig(`"${ANTIGRAVITY_HOOK_NAME}" is not an object`);
-  const handlers = entry.SessionStart;
-  if (handlers !== undefined && !Array.isArray(handlers)) {
-    throw new MalformedHookConfig(`"${ANTIGRAVITY_HOOK_NAME}.SessionStart" is not a list`);
-  }
-  return { entry, handlers };
-}
-
-const flatWithout = (handlers: readonly unknown[], remove: Handler[]) =>
-  handlers.filter((handler) => !remove.some((removed) => same(handler, removed)));
-
-function withAntigravityHandlers(config: Json, entry: Json, handlers: unknown[]): Json {
-  const { SessionStart: _, ...entryRest } = entry;
-  const nextEntry: Json = handlers.length ? { ...entryRest, SessionStart: handlers } : entryRest;
-  const { [ANTIGRAVITY_HOOK_NAME]: __, ...rest } = config;
-  return Object.keys(nextEntry).length ? { ...rest, [ANTIGRAVITY_HOOK_NAME]: nextEntry } : rest;
+  const { events, entries } = sessionStart(settings, 'hooks');
+  if (!entries) return settings;
+  return withSessionStart(settings, 'hooks', events, groupsWithout(entries, [handler]));
 }
 
 /**
@@ -108,16 +93,16 @@ function withAntigravityHandlers(config: Json, entry: Json, handlers: unknown[])
  * fields or handlers inside `"agentsync"` are kept as they were. Throws `MalformedHookConfig` like `withHook`.
  */
 export function withAntigravityHook(config: Json, handler: Handler, previous?: Handler): Json {
-  const { entry, handlers = [] } = antigravityStart(config);
+  const { events, entries = [] } = sessionStart(config, ANTIGRAVITY_HOOK_NAME);
   const remove = previous ? [handler, previous] : [handler];
-  return withAntigravityHandlers(config, entry, [...flatWithout(handlers, remove), handler]);
+  return withSessionStart(config, ANTIGRAVITY_HOOK_NAME, events, [...handlersWithout(entries, remove), handler]);
 }
 
 /** Remove `handler` from Antigravity's `"agentsync"` `SessionStart` list if it is there unchanged. */
 export function withoutAntigravityHook(config: Json, handler: Handler): Json {
-  const { entry, handlers } = antigravityStart(config);
-  if (!handlers) return config;
-  return withAntigravityHandlers(config, entry, flatWithout(handlers, [handler]));
+  const { events, entries } = sessionStart(config, ANTIGRAVITY_HOOK_NAME);
+  if (!entries) return config;
+  return withSessionStart(config, ANTIGRAVITY_HOOK_NAME, events, handlersWithout(entries, [handler]));
 }
 
 export const hookHandler = (ctx: Context, agent: Agent): Handler => ({
@@ -255,7 +240,7 @@ export function installHook(ctx: Context, agent: Agent, homeDir?: string): boole
   const file = agent.hooksFile(ctx.io, homeDir);
   const handler = hookHandler(ctx, agent);
   if (agent.hookKind === 'pi-extension' || agent.hookKind === 'opencode-plugin') {
-    const written = writeOwned((ctx.config.extensions ??= {}), file, hookFiles[agent.hookKind](handler.command!));
+    const written = writeOwned((ctx.config.extensions ??= {}), file, hookFiles[agent.hookKind](handler.command));
     if (written) ctx.save();
     return written;
   }
@@ -277,6 +262,10 @@ export function installHook(ctx: Context, agent: Agent, homeDir?: string): boole
   return true;
 }
 
+/** Whether AgentSync installed `handler` in Antigravity's layout; every other recorded handler is in Claude Code's. */
+const isAntigravity = ({ command }: Handler) =>
+  AGENTS.some((agent) => agent.hookKind === 'antigravity-json' && command.endsWith(` sync --hook ${agent.id}`));
+
 /**
  * Remove every hook AgentSync recorded installing, unless someone changed it since. A hook file that
  * can't be read, or is no longer laid out as its agent reads it, is left as it is and listed in `kept`:
@@ -291,7 +280,7 @@ export function uninstallHooks(ctx: Context): { removed: string[]; kept: string[
     try {
       settings = readJson<Json | null>(file, null);
       if (settings === null) continue;
-      next = withoutAntigravityHook(withoutHook(settings, handler), handler);
+      next = (isAntigravity(handler) ? withoutAntigravityHook : withoutHook)(settings, handler);
     } catch {
       kept.push(file);
       continue;

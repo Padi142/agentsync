@@ -181,28 +181,28 @@ export async function handleEmailVerify(c: AuthContext) {
   const workos = getWorkOS(c.env);
   const input = EmailVerify.safeParse(await c.req.json().catch(() => null));
   if (!input.success) return emailError(c, 'invalid_code', 400);
-  let result: AuthenticationResponse;
   try {
-    result = await workos.userManagement.authenticateWithMagicAuth({
+    const result = await workos.userManagement.authenticateWithMagicAuth({
       clientId: c.env.WORKOS_CLIENT_ID,
       code: input.data.code,
       email: input.data.email,
       session: { sealSession: true, cookiePassword: c.env.WORKOS_COOKIE_PASSWORD },
       ...requester(c),
     });
+    await startSession(c, result);
+    return c.json({ returnTo: returnPath(input.data.returnTo, getAppOrigin(c.env)) });
   } catch (error) {
     if (error instanceof RateLimitExceededException) return emailError(c, 'too_many', 429);
     // A wrong, used or expired code, or an email no code was sent to.
-    if (typeof (error as { status?: unknown }).status === 'number' && (error as { status: number }).status < 500) {
+    if (error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status < 500) {
       return emailError(c, 'invalid_code', 400);
     }
-    console.error('[AuthKit] Could not verify a sign-in code.');
+    console.error('[AuthKit] Email sign-in failed. Check WorkOS and local user provisioning.');
     return emailError(c, 'unavailable', 503);
   }
-  await startSession(c, result);
-  return c.json({ returnTo: returnPath(input.data.returnTo, getAppOrigin(c.env)) });
 }
 
+/** The WorkOS user of the session cookie, which is refreshed when its token has expired, or `null`. */
 async function authenticate(c: AuthContext) {
   const sessionData = getCookie(c, SESSION_COOKIE);
   if (!sessionData) return null;
@@ -211,7 +211,7 @@ async function authenticate(c: AuthContext) {
     sessionData, cookiePassword: c.env.WORKOS_COOKIE_PASSWORD,
   });
   const result = await session.authenticate();
-  if (result.authenticated) return { result, workos };
+  if (result.authenticated) return result.user;
   if (result.reason !== 'invalid_jwt') {
     clearSession(c);
     return null;
@@ -228,24 +228,39 @@ async function authenticate(c: AuthContext) {
   }
   if (!refreshed.sealedSession) throw new HTTPException(503);
   setSession(c, refreshed.sealedSession);
-  return { result: refreshed, workos };
+  return refreshed.user;
 }
 
 export async function getSession(c: AuthContext): Promise<AuthSession> {
-  const authenticated = await authenticate(c);
-  if (!authenticated) return { user: null };
-  const identity = authenticated.result.user;
+  const identity = await authenticate(c);
+  if (!identity) return { user: null };
   const user = await findUser(c.env, identity.id) ?? await provisionUser(c.env, identity);
   return { user };
 }
 
+/**
+ * WorkOS's logout URL for the session cookie, or `null` if there is no live session. An expired token must be
+ * refreshed to learn its session id, but the refreshed session is never stored: it is about to end.
+ */
+async function workosLogoutUrl(c: AuthContext) {
+  const sessionData = getCookie(c, SESSION_COOKIE);
+  if (!sessionData) return null;
+  const { userManagement } = getWorkOS(c.env);
+  const session = userManagement.loadSealedSession({ sessionData, cookiePassword: c.env.WORKOS_COOKIE_PASSWORD });
+  let result: Awaited<ReturnType<typeof session.authenticate | typeof session.refresh>> = await session.authenticate();
+  if (!result.authenticated && result.reason === 'invalid_jwt') result = await session.refresh();
+  return result.authenticated
+    ? userManagement.getLogoutUrl({ sessionId: result.sessionId, returnTo: `${getAppOrigin(c.env)}/` })
+    : null;
+}
+
+/** `POST /logout`: always clears the local session, even when WorkOS can't be reached to end its own. */
 export async function handleLogout(c: AuthContext) {
-  const authenticated = await authenticate(c);
   clearSession(c);
-  if (!authenticated) return c.redirect('/', 303);
-  const url = authenticated.workos.userManagement.getLogoutUrl({
-    sessionId: authenticated.result.sessionId,
-    returnTo: `${getAppOrigin(c.env)}/`,
-  });
-  return c.redirect(url, 303);
+  try {
+    return c.redirect(await workosLogoutUrl(c) ?? '/', 303);
+  } catch {
+    console.error('[AuthKit] Could not end the WorkOS session; only the local one was cleared.');
+    return c.redirect('/', 303);
+  }
 }

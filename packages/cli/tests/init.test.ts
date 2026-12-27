@@ -90,6 +90,15 @@ describe('init', () => {
     expect(t.server.state.machines.size).toBe(0);
   });
 
+  it('stores a --target whose folder name starts with two dots relative to home', async () => {
+    const t = setup();
+
+    await t.cli('init', '--yes', '--server', t.server.url, '--target', `gemini=${t.path('..dots/GEMINI.md')}`);
+
+    const [machine] = t.server.state.machines.values();
+    expect(machine?.targets).toEqual([{ path: '~/..dots/GEMINI.md', agent: 'gemini' }]);
+  });
+
   it('refuses to run without a server', async () => {
     const t = setup();
     mkdirSync(t.path('.claude'));
@@ -170,6 +179,18 @@ describe('init', () => {
     expect(result.code).toBe(0);
     const [variables] = t.server.state.variables.values();
     expect(variables?.variables).toEqual({ editor: 'vim' });
+  });
+
+  it('asks for a Variable named like an Object.prototype member', async () => {
+    const t = setup();
+    mkdirSync(t.path('.claude'));
+    t.server.putTemplate('{{constructor}}\n');
+    t.answer('', 'claude', 'acme', '', '');
+
+    const result = await t.cli('init', '--server', t.server.url);
+
+    expect(result.code).toBe(0);
+    expect(readFileSync(t.path('.claude/CLAUDE.md'), 'utf8')).toBe('acme\n');
   });
 
   it('installs the SessionStart hooks and the agentsync skills for each agent', async () => {

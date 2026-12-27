@@ -1,7 +1,6 @@
 import { createFileRoute, Link, useRouter } from '@tanstack/react-router';
 import { useEffect } from 'react';
 import { z } from 'zod';
-import { serverUrl } from '../../commands';
 import { CopyBlock } from '../../components/Copy';
 import { AddConnection } from '../../components/tools/AddConnection';
 import { RecentCalls, WaitingCalls } from '../../components/tools/Calls';
@@ -21,8 +20,8 @@ export const Route = createFileRoute('/_app/tools')({
 const agentPrompt = () =>
   [
     'You can use my tools through AgentSync, with the Agent Key you already have.',
-    `Over HTTP: ${serverUrl()}/docs/tools-api.md`,
-    `If you can't send HTTP requests, use your browser: ${serverUrl()}/agent`,
+    `Over HTTP: ${window.location.origin}/docs/tools-api.md`,
+    `If you can't send HTTP requests, use your browser: ${window.location.origin}/agent`,
     'When a call waits for my approval, tell me.',
   ].join('\n');
 

@@ -23,4 +23,19 @@ describe('Skills changes', () => {
     await act(async () => { reload.resolve(); await first; });
     expect(result.current.busy).toBeNull();
   });
+
+  it('start only once when asked twice in the same tick', async () => {
+    const { result } = renderHook(() => useSkillActions());
+    const second = vi.fn(async () => 'ok');
+    let first!: Promise<boolean>;
+    let started!: boolean;
+    await act(async () => {
+      first = result.current.run('a', async () => 'ok', () => 'done');
+      started = await result.current.run('b', second, () => 'done');
+    });
+    expect(started).toBe(false);
+    expect(second).not.toHaveBeenCalled();
+    expect(result.current.busy).toBe('a');
+    await act(async () => { reload.resolve(); await first; });
+  });
 });
