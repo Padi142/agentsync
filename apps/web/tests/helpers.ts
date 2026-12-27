@@ -24,6 +24,7 @@ export async function createTestEnv() {
     DB: (await mf.getD1Database('DB')) as unknown as D1Database,
     SPACES_BUCKET: withBufferedParts((await mf.getR2Bucket('SPACES_BUCKET')) as unknown as R2Bucket),
     SPACE_HUB: hub.namespace,
+    DATABUDDY_WEBSITE_ID: 'databuddy_fixture',
     WORKOS_API_KEY: 'sk_test_fixture',
     WORKOS_CLIENT_ID: 'client_fixture',
     WORKOS_COOKIE_PASSWORD: 'test-only-cookie-password-at-least-32-characters',
@@ -92,7 +93,7 @@ export async function resetDb(env: Env) {
 export function rpcClient(env: Env, auth: { cookie?: string; token?: string } = {}) {
   return createORPCClient<ContractClient>(new RPCLink({
     url: `${origin}/rpc`,
-    fetch: (request) => {
+    fetch: async (request) => {
       const headers = new Headers(request.headers);
       if (auth.cookie) {
         headers.set('Cookie', auth.cookie);
@@ -215,9 +216,10 @@ export function fakeSpaceHub() {
       }),
       sync: (state: HubState) => call(() => { apply(state); }),
       close: (reason: HubCloseReason, version: number) => call(() => {
-        fake.events.push({ spaceId, event: { type: 'closed', reason } });
         const stored = fake.states.get(spaceId);
-        fake.states.set(spaceId, { token: stored?.token ?? '', expiresAt: null, version: Math.max(version, stored?.version ?? 0), closed: reason });
+        if (stored && (stored.closed === 'deleted' || version < stored.version)) return;
+        fake.events.push({ spaceId, event: { type: 'closed', reason } });
+        fake.states.set(spaceId, { token: stored?.token ?? '', expiresAt: null, version, closed: reason });
       }),
       fetch: (request: Request) => call(async () => {
         await fake.beforeUpgrade?.();

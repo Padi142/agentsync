@@ -1,14 +1,11 @@
 import { AGENT_KEY_LIMIT, type AgentKey } from '@agentsync/contract';
 import { and, asc, eq } from 'drizzle-orm';
 import { createDb } from './index';
-import { hashSecret } from './machines';
+import { hashSecret, randomSecret } from './machines';
 import { agentKey } from './schema';
 import type { Env } from '../env';
 
 const fields = { id: agentKey.id, name: agentKey.name, createdAt: agentKey.createdAt, lastUsedAt: agentKey.lastUsedAt };
-
-const newKey = () =>
-  `ask_${btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
 
 /** The user's Agent Keys, oldest first. */
 export function listAgentKeys(env: Pick<Env, 'DB'>, userId: string): Promise<AgentKey[]> {
@@ -20,7 +17,7 @@ export function listAgentKeys(env: Pick<Env, 'DB'>, userId: string): Promise<Age
  * racing creates can't pass it. The key is returned here once; only its hash is stored.
  */
 export async function createAgentKey(env: Pick<Env, 'DB'>, userId: string, name: string): Promise<{ agentKey: AgentKey; key: string } | null> {
-  const key = newKey();
+  const key = `ask_${randomSecret()}`;
   const created: AgentKey = { id: crypto.randomUUID(), name, createdAt: new Date(), lastUsedAt: null };
   const result = await env.DB.prepare(
     `INSERT INTO agent_key (id, user_id, name, token_hash, created_at, last_used_at)

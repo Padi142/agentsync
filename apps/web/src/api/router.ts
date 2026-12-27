@@ -98,25 +98,6 @@ async function skillCall<T>(errors: SkillErrors, work: () => Promise<T>): Promis
   }
 }
 
-/** Run a Skill Request call: its own failures first, then the Skills ones. */
-async function requestCall<T>(
-  errors: SkillErrors & {
-    UNKNOWN_SKILLS: (options: { data: { unknown: string[]; available: string[] } }) => Error;
-    REQUEST_LIMIT: (options: { message: string }) => Error;
-  },
-  work: () => Promise<T>,
-): Promise<T> {
-  return skillCall(errors, async () => {
-    try {
-      return await work();
-    } catch (error) {
-      if (error instanceof UnknownSkillsError) throw errors.UNKNOWN_SKILLS({ data: { unknown: error.unknown, available: error.available } });
-      if (error instanceof RequestLimitError) throw errors.REQUEST_LIMIT({ message: error.message });
-      throw error;
-    }
-  });
-}
-
 /** Run a call that fails only with `NOT_FOUND` (or `SKILL_NAME_TAKEN`, where the contract lists it). */
 async function notFoundCall<T>(errors: { NOT_FOUND: () => Error; SKILL_NAME_TAKEN?: () => Error }, work: () => Promise<T>): Promise<T> {
   try {
@@ -296,8 +277,16 @@ export const router = os.router({
       await skillsService(context.env).report(machine.id, input.scan, input.results, input.partial);
     }),
     request: os.skills.request.use(auth).handler(({ context, input, errors }) =>
-      // `request` accepts only Machine tokens.
-      requestCall(errors, () => skillsService(context.env).request(context.userId, context.machine!, input))),
+      skillCall(errors, async () => {
+        try {
+          // `request` accepts only Machine tokens.
+          return await skillsService(context.env).request(context.userId, context.machine!, input);
+        } catch (error) {
+          if (error instanceof UnknownSkillsError) throw errors.UNKNOWN_SKILLS({ data: { unknown: error.unknown, available: error.available } });
+          if (error instanceof RequestLimitError) throw errors.REQUEST_LIMIT({ message: error.message });
+          throw error;
+        }
+      })),
     getRequest: os.skills.getRequest.use(auth).handler(({ context, input, errors }) =>
       notFoundCall(errors, () => skillsService(context.env).getRequest(context.userId, input.requestId, context.machine?.id))),
     approveRequest: os.skills.approveRequest.use(auth).handler(({ context, input, errors }) =>
@@ -350,9 +339,3 @@ export const router = os.router({
     }),
   },
 });
-
-export type AppRouter = typeof router;
-
-export function createRPCContext(request: Request, env: Env, session: () => Promise<AuthSession>) {
-  return { env, request, session } satisfies RPCContext;
-}

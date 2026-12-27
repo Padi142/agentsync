@@ -14,6 +14,8 @@ type Files = Record<string, string | { link: string } | null>;
 export function fakeGitHub() {
   const repos = new Map<string, { id: number; dir: string; private: boolean; pushedAt: Date }>();
   const audits = new Map<string, Record<string, { risk: AuditRisk; analyzedAt: Date }>>();
+  /** Every directory made, also of a repository a later one of the same name took over. */
+  const dirs: string[] = [];
   let nextId = 100;
   const calls: string[] = [];
   /** Old names, which GitHub redirects to the renamed repository. */
@@ -82,14 +84,6 @@ export function fakeGitHub() {
         const ref = decodeURIComponent(tree[1]!);
         return json({ sha: git(repo.dir, 'rev-parse', ref.includes(':') ? ref : `${ref}^{tree}`), tree: lsTree(repo.dir, ref), truncated: false });
       }
-      const compare = rest.match(/^\/compare\/([0-9a-f]+)\.\.\.([0-9a-f]+)$/);
-      if (compare) {
-        const files = git(repo.dir, 'diff', '--numstat', compare[1]!, compare[2]!).split('\n').filter(Boolean).map((line) => {
-          const [additions, deletions, filename] = line.split('\t');
-          return { filename, status: 'modified', additions: Number(additions), deletions: Number(deletions) };
-        });
-        return json({ files });
-      }
     } catch {
       return json({ message: 'Not Found' }, 404);
     }
@@ -103,6 +97,7 @@ export function fakeGitHub() {
     /** Create a repository with a first commit of `files`. */
     repo(fullName: string, files: Files, options: { private?: boolean } = {}) {
       const dir = mkdtempSync(join(tmpdir(), 'agentsync-github-'));
+      dirs.push(dir);
       git(dir, 'init', '-q', '-b', 'main');
       repos.set(fullName, { id: nextId++, dir, private: options.private ?? false, pushedAt: new Date() });
       return this.commit(fullName, files);
@@ -144,7 +139,11 @@ export function fakeGitHub() {
     audit(fullName: string, name: string, risk: AuditRisk, analyzedAt = new Date(Date.now() + 1000)) {
       audits.set(fullName, { ...audits.get(fullName), [name]: { risk, analyzedAt } });
     },
-    restore() { globalThis.fetch = realFetch; },
+    /** Put `fetch` back and delete the repositories. */
+    restore() {
+      globalThis.fetch = realFetch;
+      for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+    },
   };
 }
 

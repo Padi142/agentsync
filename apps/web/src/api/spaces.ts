@@ -13,7 +13,7 @@ import type { Env } from '../env';
 import { isInertType } from '../spaces/content-type';
 import { acceptQuality } from '../spaces/routing';
 import { HUB_STALE_STATUS, HUB_STATE_HEADER, hubStateOf } from '../spaces/hub-protocol';
-import { SpaceError, spacesService } from '../spaces/service';
+import { SpaceError, spacesService, type NewSpaceFile } from '../spaces/service';
 import { BodyTooLarge, readLimited } from '../spaces/storage';
 
 type HonoEnv = { Bindings: Env };
@@ -185,7 +185,7 @@ async function filesJsonBody<T extends z.ZodType>(c: SpaceContext, schema: T): P
  * The bytes of files sent as JSON. Base64 may be standard or URL-safe, with or without padding, line
  * breaks or a `data:…;base64,` prefix, as agents tend to send it.
  */
-function decodeJsonFiles(files: readonly SpaceJsonFile[]) {
+function decodeJsonFiles(files: readonly SpaceJsonFile[]): NewSpaceFile[] {
   return files.map(({ path, content, encoding, contentType }) => ({
     path,
     bytes: encoding === 'utf8' ? new TextEncoder().encode(content) : decodeBase64(path, content),
@@ -222,7 +222,7 @@ function decodeBase64(path: string, content: string): Uint8Array<ArrayBuffer> {
       padded = true;
       continue;
     }
-    const value = code < 128 ? BASE64_VALUES[code]! : -1;
+    const value = code < 128 ? BASE64_VALUES[code] : -1;
     if (value < 0 || padded) throw invalid();
     buffer = ((buffer << 6) | value) & 0xffff;
     bits += 6;
@@ -242,8 +242,8 @@ function contentLength(c: SpaceContext) {
   return length && /^\d+$/.test(length) ? Number(length) : null;
 }
 
-const contentDisposition = (kind: 'inline' | 'attachment', path: string) =>
-  `${kind}; filename*=UTF-8''${encodeURIComponent(path.slice(path.lastIndexOf('/') + 1))}`;
+const attachment = (path: string) =>
+  `attachment; filename*=UTF-8''${encodeURIComponent(path.slice(path.lastIndexOf('/') + 1))}`;
 
 async function rawFileResponse(c: SpaceContext, row: SpaceRow, path: string, { cors }: { cors: boolean }) {
   const opened = await spacesService(c.env).openFile(row, path);
@@ -257,7 +257,7 @@ async function rawFileResponse(c: SpaceContext, row: SpaceRow, path: string, { c
     'Content-Security-Policy': RAW_CSP,
   };
   if (cors) headers['Access-Control-Allow-Origin'] = '*';
-  if (!isInertType(file.contentType)) headers['Content-Disposition'] = contentDisposition('attachment', file.path);
+  if (!isInertType(file.contentType)) headers['Content-Disposition'] = attachment(file.path);
   return c.body(object.body, 200, headers);
 }
 
@@ -265,7 +265,7 @@ async function zipResponse(c: SpaceContext, row: SpaceRow, { cors }: { cors: boo
   const name = row.title.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'space';
   const headers: Record<string, string> = {
     'Content-Type': 'application/zip',
-    'Content-Disposition': contentDisposition('attachment', `${name}.zip`),
+    'Content-Disposition': attachment(`${name}.zip`),
   };
   if (cors) headers['Access-Control-Allow-Origin'] = '*';
   return c.body(await spacesService(c.env).zip(row), 200, headers);
@@ -278,15 +278,18 @@ spacesApi.get('/api/spaces', async (c) => c.json(await spacesService(c.env).list
 spacesApi.post('/api/spaces', async (c) => {
   const userId = await account(c);
   const { files, ...input } = await filesJsonBody(c, spaceCreateWithFilesSchema);
-  // Decoded before the Space is made, so a bad file leaves nothing behind.
+  // Decoded and checked before the Space is made, so a bad file leaves nothing behind.
   const decoded = files ? decodeJsonFiles(files) : [];
   const service = spacesService(c.env);
+  if (decoded.length) await service.checkNewFiles(userId, decoded);
   const created = await service.create(userId, input);
   if (!decoded.length) return c.json(created, 201);
-  const row = (await getUserSpace(c.env, userId, created.space.id))!;
+  const row = await getUserSpace(c.env, userId, created.space.id);
+  if (!row) throw new SpaceError('NOT_FOUND', 'The Space was deleted while its files were being written.');
   try {
     await service.putFiles(row, decoded);
   } catch (error) {
+    // Only a race gets here, such as another upload taking the room since the check.
     if (!(error instanceof SpaceError)) throw error;
     throw new SpaceError(error.code, `Created Space ${row.id} (${created.space.shareUrl}), but ${error.message} ` +
       `Send the rest with POST ${SPACE_WRITER_ROUTES.files(row.id)}.`);
@@ -387,7 +390,7 @@ spacesApi.get('/api/owner/spaces/:id/download.zip', async (c) => {
 /** `/s/<token>` (by `Accept`: JSON, else the Markdown digest; browsers get the viewer before this), `.md`, `.json`. */
 spacesApi.on('GET', ['/s/:name', '/s/:name/'], async (c) => {
   const [, token, suffix] = c.req.param('name').match(/^(.*?)(\.md|\.json)?$/)!;
-  const row = await shared(c, token!);
+  const row = await shared(c, token);
   const accept = c.req.header('Accept') ?? '';
   const json = suffix === '.json' || (!suffix && acceptQuality(accept, ['application/json']) > acceptQuality(accept, ['text/markdown']));
   if (!suffix) c.header('Vary', 'Accept');

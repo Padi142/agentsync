@@ -2,14 +2,15 @@ import { onError, ORPCError } from '@orpc/server';
 import { RPCHandler } from '@orpc/server/fetch';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { router, createRPCContext } from './router';
+import { router } from './router';
 import { spacesApi } from './spaces';
 import {
   getAppOrigin, handleLogin, handleCallback, handleLogout, handleEmailStart, handleEmailVerify, getSession,
   type AuthSession,
 } from '../auth';
-import { docMarkdown } from '../docs';
+import { findDoc } from '../docs';
 import type { Env } from '../env';
+import { isSpacesApiPath } from '../spaces/routing';
 
 type HonoEnv = { Bindings: Env };
 const rpcHandler = new RPCHandler(router, {
@@ -25,7 +26,7 @@ api.use('*', async (c, next) => {
   // routes ignore cookies anyway; a browser's cookies there mean it isn't the CLI, so they're refused too.
   const origin = c.req.header('Origin');
   const unsafe = !['GET', 'HEAD', 'OPTIONS'].includes(c.req.method);
-  const spacesPath = c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/');
+  const spacesPath = isSpacesApiPath(c.req.path);
   if (unsafe && (origin ? origin !== getAppOrigin(c.env) : c.req.header('Cookie') !== undefined)) {
     // Spaces clients read `{ error: { code, message } }`, so they get it here too.
     return spacesPath
@@ -57,17 +58,18 @@ api.use('/rpc/*', async (c, next) => {
   });
   const { matched, response } = await rpcHandler.handle(c.req.raw, {
     prefix: '/rpc',
-    context: createRPCContext(c.req.raw, c.env, loadSession),
+    context: { env: c.env, request: c.req.raw, session: loadSession },
   });
   if (matched) return c.newResponse(response.body, response);
   await next();
 });
+// A docs page as plain Markdown for agents, with `<SERVER_URL>` filled in.
 api.get('/docs/:file{[a-z-]+\\.md}', (c) => {
-  const body = docMarkdown(c.req.param('file').slice(0, -3), getAppOrigin(c.env));
+  const body = findDoc(c.req.param('file').slice(0, -3))?.body.replaceAll('<SERVER_URL>', getAppOrigin(c.env));
   return body === undefined ? c.notFound() : c.body(body, 200, { 'Content-Type': 'text/markdown; charset=utf-8' });
 });
 api.route('/', spacesApi);
-api.all('*', (c) => (c.req.path === '/api/spaces' || c.req.path.startsWith('/api/spaces/')
+api.all('*', (c) => (isSpacesApiPath(c.req.path)
   // Agents that guess a Spaces route get the error shape they read, and where the real ones are.
   ? c.json({ error: { code: 'NOT_FOUND', message: `No ${c.req.method} ${c.req.path} route. See ${getAppOrigin(c.env)}/docs/spaces-api.md.` } }, 404)
   : c.notFound()));

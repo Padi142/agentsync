@@ -1,3 +1,4 @@
+import { toHex } from '../db/machines';
 import type { Env } from '../env';
 
 /** A new R2 key for a file of the Space. Every version gets its own, so a Space purges by its `<id>/` prefix. */
@@ -21,15 +22,15 @@ export async function readLimited(
   limit: number,
   expectedLength: number | null = null,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array();
   let bytes = new Uint8Array(expectedLength !== null && expectedLength <= limit ? expectedLength : 0);
   let size = 0;
-  const reader = body?.getReader();
+  const reader = body.getReader();
   for (;;) {
-    const read = await reader?.read();
-    if (!read || read.done) break;
-    const chunk = read.value;
+    const { done, value: chunk } = await reader.read();
+    if (done) break;
     if (size + chunk.byteLength > limit) {
-      await reader!.cancel();
+      await reader.cancel();
       throw new BodyTooLarge(size + chunk.byteLength);
     }
     if (size + chunk.byteLength > bytes.byteLength) {
@@ -43,12 +44,6 @@ export async function readLimited(
   return size === bytes.byteLength ? bytes : bytes.slice(0, size);
 }
 
-const hex = (digest: ArrayBuffer) => Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-
-export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>) {
-  return hex(await crypto.subtle.digest('SHA-256', bytes));
-}
-
 /** The hex SHA-256 of the R2 object at `key`, streamed so a large file is never held whole; `null` if it is gone. */
 export async function objectSha256(env: Pick<Env, 'SPACES_BUCKET'>, key: string) {
   const object = await env.SPACES_BUCKET.get(key);
@@ -57,7 +52,7 @@ export async function objectSha256(env: Pick<Env, 'SPACES_BUCKET'>, key: string)
   const workersCrypto = crypto as Crypto & { DigestStream: typeof DigestStream };
   const digest = new workersCrypto.DigestStream('SHA-256');
   await object.body.pipeTo(digest);
-  return hex(await digest.digest);
+  return toHex(await digest.digest);
 }
 
 /** Delete every R2 object under `prefix` (a Space's `<id>/`), a page of up to 1000 at a time. */

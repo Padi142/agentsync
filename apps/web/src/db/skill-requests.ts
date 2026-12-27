@@ -62,8 +62,10 @@ export interface NewRequest {
 /**
  * Save a new resolving request, replacing `replaces` (an open request of the same Machine for the same
  * repository, with other names). `null` if the account already has as many open requests as it may, or
- * the Machine already has an open one for this repository (a racing call made it). The checks and the
+ * the Machine already has another open one for this repository (a racing call made it). The checks and the
  * insert are one statement, so two racing requests can't both get the last place or both be made.
+ * `replaces` goes only once its replacement is in, and only if nobody decided it meanwhile: a decided
+ * request is history the Machine still asks about.
  */
 export async function insertRequest(env: Pick<Env, 'DB'>, details: NewRequest, replaces: string | null, now = new Date()): Promise<SkillRequestRow | null> {
   const row: SkillRequestRow = {
@@ -84,21 +86,24 @@ export async function insertRequest(env: Pick<Env, 'DB'>, details: NewRequest, r
     decidedAt: null,
     decisionId: null,
   };
-  const [, inserted] = await env.DB.batch([
-    env.DB.prepare('DELETE FROM skill_request WHERE id = ? AND user_id = ?').bind(replaces ?? '', details.userId),
+  const [inserted] = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO skill_request (id, user_id, machine_id, repo_id, repo_full_name, source, "commit", names, skills, audits, status, added, created_at, expires_at, decided_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'resolving', '[]', ?, ?, NULL
-       WHERE (SELECT count(*) FROM skill_request WHERE user_id = ? AND status IN ('resolving', 'open') AND expires_at > ?) < ?
-         AND NOT EXISTS (SELECT 1 FROM skill_request WHERE machine_id = ? AND source = ? AND status IN ('resolving', 'open') AND expires_at > ?)`,
+       WHERE (SELECT count(*) FROM skill_request WHERE id <> ? AND user_id = ? AND status IN ('resolving', 'open') AND expires_at > ?) < ?
+         AND NOT EXISTS (SELECT 1 FROM skill_request WHERE id <> ? AND machine_id = ? AND source = ? AND status IN ('resolving', 'open') AND expires_at > ?)`,
     ).bind(
       row.id, row.userId, row.machineId, row.repoId, row.repoFullName, row.source, row.commit,
       row.names ? JSON.stringify(row.names) : null, JSON.stringify(row.skills), now.getTime(), row.expiresAt.getTime(),
-      row.userId, now.getTime(), SKILL_REQUEST_LIMITS.open,
-      row.machineId, row.source, now.getTime(),
+      replaces ?? '', row.userId, now.getTime(), SKILL_REQUEST_LIMITS.open,
+      replaces ?? '', row.machineId, row.source, now.getTime(),
     ),
+    env.DB.prepare(
+      `DELETE FROM skill_request WHERE id = ? AND user_id = ? AND status IN ('resolving', 'open')
+         AND EXISTS (SELECT 1 FROM skill_request WHERE id = ?)`,
+    ).bind(replaces ?? '', row.userId, row.id),
   ]);
-  return inserted!.meta.changes === 1 ? row : null;
+  return inserted.meta.changes === 1 ? row : null;
 }
 
 /**
@@ -161,7 +166,7 @@ export async function approveRequestRow(
          pin_committed_at, assignment, auto_update, newer, update_pushed_at, audits, checked_at, created_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, '[]', NULL, ?, NULL, ? WHERE ${closedByThisCall}`,
     ).bind(
-      ids[index]!, request.userId, item.name, request.repoId, request.repoFullName, JSON.stringify(aliases), item.path,
+      ids[index], request.userId, item.name, request.repoId, request.repoFullName, JSON.stringify(aliases), item.path,
       item.pin.commit, item.pin.treeSha, item.pin.installedHash, item.pin.committedAt, assignment.to, JSON.stringify(item.audits), at,
       request.id, decisionId,
     )),
@@ -183,7 +188,7 @@ export async function approveRequestRow(
     ).bind(request.userId, source, ...ids)),
   ];
   const [closed] = await env.DB.batch(statements);
-  if (closed!.meta.changes !== 1) return null;
+  if (closed.meta.changes !== 1) return null;
   const added = await createDb(env).select({ name: skill.name }).from(skill).where(inArray(skill.id, ids)).all();
   const names = skills.map((item) => item.name).filter((name) => added.some((row) => row.name === name));
   // A name taken between the check and the batch was skipped: say only what was added.

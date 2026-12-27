@@ -14,16 +14,18 @@ const machineFields = {
   lastSeenAt: machine.lastSeenAt,
 };
 
-/** SHA-256 hex digest. Machine tokens and device codes are stored only as this hash. */
-export async function hashSecret(secret: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
+export const toHex = (bytes: ArrayBuffer | Uint8Array) =>
+  Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
 
-function newToken() {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return `as_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
-}
+export const sha256Hex = async (bytes: Uint8Array<ArrayBuffer>) => toHex(await crypto.subtle.digest('SHA-256', bytes));
+
+/** SHA-256 hex digest. Every token, key and device code is stored only as this hash. */
+export const hashSecret = (secret: string) => sha256Hex(new TextEncoder().encode(secret));
+
+/** `byteLength` random bytes as unpadded base64url, for tokens and keys. */
+export const randomSecret = (byteLength = 32) =>
+  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(byteLength))))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 /**
  * Create a Machine and its token for the device flow stored under `deviceCodeHash`, and
@@ -38,7 +40,7 @@ export async function registerMachine(
   details: { nickname: string; hostname: string; os: MachineOs; targets: Target[] },
 ): Promise<{ token: string; machine: Machine } | null> {
   const id = crypto.randomUUID();
-  const token = newToken();
+  const token = `as_${randomSecret()}`;
   const now = Date.now();
   const [inserted] = await env.DB.batch([
     env.DB.prepare(

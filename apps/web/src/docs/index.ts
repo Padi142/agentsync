@@ -22,6 +22,3 @@ export const DOCS = [
 ] as const;
 
 export const findDoc = (slug: string) => DOCS.find((doc) => doc.slug === slug);
-
-/** A docs page as plain Markdown for agents (`/docs/<slug>.md`), with `<SERVER_URL>` filled in. */
-export const docMarkdown = (slug: string, origin: string) => findDoc(slug)?.body.replaceAll('<SERVER_URL>', origin);
